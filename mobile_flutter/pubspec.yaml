@@ -1,0 +1,29 @@
+name: govassist_ai_mobile
+description: GovAssist AI — National Government Scheme Recommendation & Application Guidance Android App.
+publish_to: "none"
+version: 2.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+  firebase_core: ^3.10.0
+  firebase_auth: ^5.4.0
+  cloud_firestore: ^5.6.2
+  google_maps_flutter: ^2.10.0
+  geolocator: ^13.0.2
+  url_launcher: ^6.3.1
+  flutter_tts: ^4.2.0
+  speech_to_text: ^7.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
