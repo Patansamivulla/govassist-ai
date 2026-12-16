@@ -28,6 +28,7 @@ def override_get_db():
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_v2_db():
+    prev = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = override_get_db
     Base.metadata.drop_all(bind=TEST_ENGINE)
     Base.metadata.create_all(bind=TEST_ENGINE)
@@ -35,6 +36,8 @@ def setup_v2_db():
         seed_all(db)
     yield
     Base.metadata.drop_all(bind=TEST_ENGINE)
+    if prev is not None:
+        app.dependency_overrides[get_db] = prev
 
 
 client = TestClient(app)

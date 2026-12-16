@@ -95,7 +95,7 @@ export const AssistantPage: React.FC = () => {
     if (!response || typeof window === "undefined" || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(response.tts_speech_text || response.answer);
-    utter.lang = TTS_LOCALE[language] || "en-IN";
+    utter.lang = response.voice_locale || TTS_LOCALE[language] || "en-IN";
     window.speechSynthesis.speak(utter);
   };
 
@@ -197,6 +197,44 @@ export const AssistantPage: React.FC = () => {
               <Typography variant="body1" sx={{ whiteSpace: "pre-line" }}>
                 {response.answer}
               </Typography>
+              {response.eligibility_summary && (
+                <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: "#EFF6FF", border: "1px solid #BFDBFE" }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                    <Typography variant="subtitle2">
+                      Eligibility: {response.eligibility_summary.localized_status || response.eligibility_summary.eligibility_status} ({response.eligibility_summary.match_score}%)
+                    </Typography>
+                    {response.benefits_estimate && (
+                      <Chip
+                        size="small"
+                        color="secondary"
+                        label={
+                          response.benefits_estimate.estimated_inr
+                            ? `Est. Rs ${response.benefits_estimate.estimated_inr.toLocaleString("en-IN")}`
+                            : response.benefits_estimate.estimate_classification.replace(/_/g, " ")
+                        }
+                      />
+                    )}
+                  </Stack>
+                  {response.eligibility_summary.missing_fields.length > 0 && (
+                    <Typography variant="caption" color="warning.dark" display="block" sx={{ mt: 0.5 }}>
+                      Missing profile criteria: {response.eligibility_summary.missing_fields.join(", ")}
+                    </Typography>
+                  )}
+                </Box>
+              )}
+              {response.document_readiness && (
+                <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: "#F0FDF4", border: "1px solid #BBF7D0" }}>
+                  <Typography variant="subtitle2">
+                    Document Readiness: {response.document_readiness.readiness_percent}% (
+                    {response.document_readiness.mandatory_ready}/{response.document_readiness.mandatory_total} mandatory ready)
+                  </Typography>
+                  {response.document_readiness.missing_mandatory_documents.length > 0 && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Still needed: {response.document_readiness.missing_mandatory_documents.join(", ")}
+                    </Typography>
+                  )}
+                </Box>
+              )}
               {response.missing_information_fallback && (
                 <Alert severity="warning">
                   {typeof response.missing_information_fallback === "string"

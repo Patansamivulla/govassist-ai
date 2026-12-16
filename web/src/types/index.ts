@@ -261,7 +261,36 @@ export interface RagResponse {
   missing_information_fallback?: boolean | string | null;
   matched_records: unknown[] | number;
   mode: string;
+  language?: string;
+  voice_locale?: string | null;
   tts_speech_text?: string | null;
+  eligibility_summary?: {
+    scheme_id: string;
+    scheme_name: string;
+    eligibility_status: EligibilityStatus;
+    localized_status?: string;
+    match_score: number;
+    explanation_reasons: string[];
+    missing_fields: string[];
+    failed_criteria: string[];
+  } | null;
+  benefits_estimate?: {
+    scheme_id: string;
+    estimated_inr: number | null;
+    estimate_classification: string;
+    benefits_summary: string;
+  } | null;
+  document_readiness?: {
+    scheme_id: string;
+    total_required: number;
+    mandatory_total: number;
+    mandatory_ready: number;
+    readiness_percent: number;
+    ready_documents: string[];
+    missing_mandatory_documents: string[];
+    optional_documents: string[];
+    missing_information?: string | null;
+  } | null;
 }
 
 export interface BenefitEstimateItem {
