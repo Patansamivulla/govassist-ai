@@ -11,6 +11,7 @@ from app.models import Scheme, UserAccount, UserProfile
 from app.services.assistant import answer_scheme_question
 from app.services.rag_engine import answer_welfare_rag
 from app.services.recommender import evaluate_scheme_for_profile
+from app.services.scheme_resolver import resolve_scheme
 
 router = APIRouter(prefix="/ai", tags=["AI Welfare RAG & Voice Assistant"])
 
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/ai", tags=["AI Welfare RAG & Voice Assistant"])
 class RagQueryIn(BaseModel):
     question: str = Field(min_length=2, max_length=600)
     lang: str = "en"
-    scheme_id: UUID | None = None
+    scheme_id: str | None = None
     voice_mode: bool = False
 
 
@@ -30,7 +31,7 @@ def rag_welfare_chat(
 ):
     profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
     if payload.scheme_id:
-        scheme = db.query(Scheme).filter(Scheme.id == payload.scheme_id).first()
+        scheme = resolve_scheme(db, payload.scheme_id)
         if not scheme:
             raise HTTPException(status_code=404, detail="Scheme not found.")
         res = answer_scheme_question(db, scheme, payload.question, payload.lang)
@@ -57,13 +58,13 @@ def rag_welfare_chat(
 
 @router.get("/eligibility-explain/{scheme_id}")
 def explain_eligibility(
-    scheme_id: UUID,
+    scheme_id: str,
     user: Annotated[UserAccount, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     lang: str = "en",
 ):
-    scheme = db.query(Scheme).filter(Scheme.id == scheme_id, Scheme.verification_status == "VERIFIED").first()
-    if not scheme:
+    scheme = resolve_scheme(db, scheme_id)
+    if not scheme or scheme.verification_status != "VERIFIED":
         raise HTTPException(status_code=404, detail="Verified scheme not found.")
     profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
     if scheme.jurisdiction_level != "CENTRAL" and (not profile or profile.state_ut_id != scheme.state_ut_id):

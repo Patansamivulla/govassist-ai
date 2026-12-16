@@ -3,10 +3,10 @@ import hashlib
 from typing import Annotated
 import uuid
 
+import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -14,7 +14,6 @@ from app.core.database import get_db
 from app.models.user import UserAccount
 from app.models.v2_modules import PrivacyAuditLog, UserSession
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
 ALGORITHM = "HS256"
 
@@ -32,11 +31,18 @@ if settings.firebase_credentials_path:
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    pw_bytes = password.encode("utf-8")[:72]
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    if not hashed_password:
+        return False
+    try:
+        pw_bytes = plain_password.encode("utf-8")[:72]
+        return bcrypt.checkpw(pw_bytes, hashed_password.encode("utf-8"))
+    except Exception:
+        return False
 
 
 def hash_ip(raw_ip: str | None) -> str | None:
@@ -185,7 +191,14 @@ def get_current_user(
                 user.role = trusted
                 db.commit()
     elif claims.get("sub"):
-        user = db.query(UserAccount).filter(UserAccount.id == claims["sub"]).first()
+        try:
+            sub_uuid = uuid.UUID(str(claims["sub"]))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid subject identifier.",
+            ) from exc
+        user = db.query(UserAccount).filter(UserAccount.id == sub_uuid).first()
         if claims.get("jti"):
             sess = db.query(UserSession).filter(UserSession.token_jti == claims["jti"]).first()
             if sess is not None:

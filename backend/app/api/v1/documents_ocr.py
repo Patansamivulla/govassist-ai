@@ -18,10 +18,15 @@ class OcrScanRequestIn(BaseModel):
     doc_type: Literal[
         "INCOME_CERTIFICATE",
         "CASTE_CERTIFICATE",
+        "CASTE_CATEGORY_CERTIFICATE",
         "BONAFIDE_STUDENT",
+        "STUDENT_BONAFIDE_ID",
         "DISABILITY_CERTIFICATE",
+        "DISABILITY_UDID_CERTIFICATE",
         "RATION_CARD",
+        "RATION_BPL_CARD",
         "LAND_RECORD",
+        "FARMER_LAND_RECORD",
         "OTHER",
     ]
     file_name: str = Field(min_length=1, max_length=180)
@@ -70,11 +75,16 @@ def scan_document_ocr(
         "doc_type": doc.doc_type,
         "file_name": doc.file_name,
         "extracted_fields": doc.extracted_fields,
+        "extracted_summary": doc.extracted_fields,
         "suggested_profile_updates": parsed["suggested_profile_updates"],
         "redacted_summary": doc.redacted_summary,
         "sanitized_preview": parsed["sanitized_preview"],
+        "redacted_preview": parsed["sanitized_preview"],
+        "pii_redacted_count": parsed["pii_redacted_count"],
+        "consent_granted": True,
         "verification_status": doc.verification_status,
         "retention_expires_at": doc.retention_expires_at,
+        "created_at": doc.created_at,
     }
 
 

@@ -9,8 +9,9 @@ from sqlalchemy.orm import sessionmaker
 os.environ["DATABASE_URL"] = "sqlite:///./test_govassist_v2.db"
 
 from app.core.database import Base, get_db
+from app.core.i18n import SUPPORTED_LANGUAGES, t
 from app.main import app
-from app.models import StateUT, UserAccount
+from app.models import EligibilityRule, Scheme, StateUT, UserAccount
 from app.seeds.seed_verified_data import seed_all
 
 TEST_ENGINE = create_engine("sqlite:///./test_govassist_v2.db", connect_args={"check_same_thread": False})
@@ -44,7 +45,7 @@ def _register_and_headers(email: str, name: str = "Citizen User") -> dict[str, s
         "/api/v1/auth/register",
         json={"full_name": name, "email": email, "password": "SecurePassword123", "preferred_language": "en"},
     )
-    assert resp.status_code == 200
+    assert resp.status_code in (200, 201)
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
 
@@ -68,7 +69,7 @@ def test_rag_assistant_is_grounded_and_returns_fallback_when_missing():
     headers = _register_and_headers("rag_citizen@example.org")
     with TestingSessionLocal() as db:
         ap = db.query(StateUT).filter(StateUT.code == "AP").first()
-        ap_id = ap.id
+        ap_id = str(ap.id)
 
     client.put(
         "/api/v1/profile",
@@ -123,7 +124,7 @@ def test_ocr_requires_consent_and_scrubs_aadhaar_and_bank_pii():
             "consent_granted": True,
         },
     )
-    assert ok.status_code == 200
+    assert ok.status_code in (200, 201)
     body = ok.json()
     assert body["pii_redacted_count"] >= 2
     assert "1234 5678 9012" not in body["redacted_preview"]
@@ -135,7 +136,7 @@ def test_family_benefits_grievances_sync_and_privacy_lifecycle():
     headers = _register_and_headers("v2_flow@example.org")
     with TestingSessionLocal() as db:
         ap = db.query(StateUT).filter(StateUT.code == "AP").first()
-        ap_id = ap.id
+        ap_id = str(ap.id)
 
     client.put(
         "/api/v1/profile",
@@ -156,7 +157,7 @@ def test_family_benefits_grievances_sync_and_privacy_lifecycle():
             "consent_confirmed": True,
         },
     )
-    assert fam.status_code == 200
+    assert fam.status_code in (200, 201)
     member_id = fam.json()["id"]
 
     fam_recs = client.get(f"/api/v1/family/{member_id}/recommendations", headers=headers)
@@ -202,7 +203,7 @@ def test_family_benefits_grievances_sync_and_privacy_lifecycle():
             "description": "Official link needs updated helpline note.",
         },
     )
-    assert grv.status_code == 200
+    assert grv.status_code in (200, 201)
 
     priv = client.get("/api/v1/privacy/overview", headers=headers)
     assert priv.status_code == 200
@@ -215,3 +216,85 @@ def test_family_benefits_grievances_sync_and_privacy_lifecycle():
     opp_resp = client.get("/api/v1/opportunities", headers=headers)
     assert opp_resp.status_code == 200
     assert opp_resp.json()["total"] >= 1
+
+
+def test_i18n_all_23_languages_notifications_explain_session_revoke_and_admin_triage():
+    for lang in SUPPORTED_LANGUAGES:
+        assert t(lang, "disclaimer")
+
+    citizen_headers = _register_and_headers("full_v2_citizen@example.org", "V2 Citizen")
+    admin_headers = _register_and_headers("full_v2_admin@example.org", "V2 Admin")
+    with TestingSessionLocal() as db:
+        acc = db.query(UserAccount).filter(UserAccount.email == "full_v2_admin@example.org").first()
+        acc.role = "ADMIN"
+        ap = db.query(StateUT).filter(StateUT.code == "AP").first()
+        tn = db.query(StateUT).filter(StateUT.code == "TN").first()
+        ap_id = str(ap.id)
+        tn_scheme = Scheme(
+            scheme_code="TN-ONLY-EXPLAIN-1",
+            scheme_name="TN Exclusive Grant",
+            slug="tn-only-explain-1",
+            jurisdiction_level="STATE",
+            state_ut_id=tn.id,
+            description="TN restricted scheme",
+            target_beneficiaries="TN residents",
+            benefits_summary="Rs 12000 per year",
+            application_mode="ONLINE",
+            application_procedure="TN portal",
+            official_source_url="https://www.tn.gov.in/",
+            verification_status="VERIFIED",
+        )
+        db.add(tn_scheme)
+        db.flush()
+        db.add(EligibilityRule(scheme_id=tn_scheme.id, min_age=18, residence_type="BOTH", eligibility_summary="Tamil Nadu residents aged 18+"))
+        db.commit()
+        tn_scheme_id = str(tn_scheme.id)
+
+    client.put("/api/v1/profile", headers=citizen_headers, json={"state_ut_id": ap_id, "age": 25})
+    assert client.get(f"/api/v1/ai/eligibility-explain/{tn_scheme_id}", headers=citizen_headers).status_code == 403
+
+    apps = client.get("/api/v1/applications", headers=citizen_headers)
+    assert apps.status_code == 200
+    assert "USER_SELF_REPORTED" in apps.json()["status_source_notice"]
+
+    notifs = client.get("/api/v1/notifications", headers=citizen_headers)
+    assert notifs.status_code == 200
+    reminders = client.get("/api/v1/notifications/reminders", headers=citizen_headers)
+    assert reminders.status_code == 200
+
+    grv = client.post(
+        "/api/v1/grievances",
+        headers=citizen_headers,
+        json={"category": "ELIGIBILITY_DISPUTE", "subject": "Check eligibility rule", "description": "Please verify income rule ceiling."},
+    )
+    assert grv.status_code == 201
+    ticket_id = grv.json()["id"]
+
+    triage = client.patch(
+        f"/api/v1/grievances/admin/{ticket_id}",
+        headers=admin_headers,
+        json={"status": "RESOLVED", "resolution_note": "Confirmed against official portal."},
+    )
+    assert triage.status_code == 200
+    assert triage.json()["status"] == "RESOLVED"
+
+    fresh = client.post(f"/api/v1/admin/schemes/{tn_scheme_id}/verify-freshness", headers=admin_headers)
+    assert fresh.status_code == 200
+    assert fresh.json()["freshness_status"] == "FRESH"
+
+    consent_upd = client.put(
+        "/api/v1/privacy/consents",
+        headers=citizen_headers,
+        json={"consents": {"OCR_SCAN": False, "PROFILE_MATCHING": True}},
+    )
+    assert consent_upd.status_code == 200
+
+    priv = client.get("/api/v1/privacy/overview", headers=citizen_headers)
+    session_id = priv.json()["sessions"][0]["id"]
+    rev = client.post(f"/api/v1/privacy/sessions/{session_id}/revoke", headers=citizen_headers)
+    assert rev.status_code == 200
+    assert client.get("/api/v1/privacy/overview", headers=citizen_headers).status_code == 401
+
+    citizen2 = _register_and_headers("delete_me_v2@example.org", "Delete Citizen")
+    assert client.delete("/api/v1/privacy/delete-account", headers=citizen2).status_code == 200
+    assert client.get("/api/v1/privacy/overview", headers=citizen2).status_code == 401

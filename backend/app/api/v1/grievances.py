@@ -21,6 +21,9 @@ class GrievanceCreateIn(BaseModel):
         "OUTDATED_INFO",
         "PORTAL_ERROR",
         "ACCESSIBILITY",
+        "SCHEME_DATA_CORRECTION",
+        "OFFICE_LOCATION_ISSUE",
+        "PRIVACY_OR_SECURITY",
     ]
     subject: str = Field(min_length=4, max_length=200)
     description: str = Field(min_length=10, max_length=2500)
@@ -30,6 +33,7 @@ class GrievanceCreateIn(BaseModel):
 class AdminGrievanceUpdateIn(BaseModel):
     status: Literal["SUBMITTED", "UNDER_REVIEW", "ESCALATED", "RESOLVED"]
     admin_notes: str | None = Field(default=None, max_length=1500)
+    resolution_note: str | None = Field(default=None, max_length=1500)
 
 
 @router.get("")
@@ -93,8 +97,9 @@ def admin_update_grievance(
     if not ticket:
         raise HTTPException(status_code=404, detail="Grievance ticket not found.")
     ticket.status = payload.status
-    if payload.admin_notes is not None:
-        ticket.admin_notes = payload.admin_notes
+    note = payload.admin_notes if payload.admin_notes is not None else payload.resolution_note
+    if note is not None:
+        ticket.admin_notes = note
     log_privacy_event(
         db,
         user_id=ticket.user_id,

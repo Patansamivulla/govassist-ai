@@ -16,21 +16,32 @@ _ANNUAL_INCOME_WORDS_RE = re.compile(r"(?:income|salary|earning)[^\d]{0,25}([0-9
 _DISABILITY_PCT_RE = re.compile(r"(\d{1,3})\s*%\s*(?:disability|benchmark|locomotor|visual|hearing)", re.IGNORECASE)
 
 
+def sanitize_ocr_text_with_count(raw_text: str) -> tuple[str, int]:
+    """Strip sensitive ID numbers and banking details from OCR text, returning count of redactions."""
+    count = 0
+    cleaned, n1 = _AADHAAR_RE.subn("[REDACTED_SENSITIVE_ID]", raw_text or "")
+    count += n1
+    cleaned, n2 = _IFSC_RE.subn("[REDACTED_BANK_IFSC]", cleaned)
+    count += n2
+    cleaned, n3 = _BANK_ACCT_RE.subn("Account: [REDACTED_BANK_CREDENTIAL]", cleaned)
+    count += n3
+    return cleaned.strip(), count
+
+
 def sanitize_ocr_text(raw_text: str) -> str:
     """Strip sensitive ID numbers and banking details from OCR text."""
-    cleaned = _AADHAAR_RE.sub("[REDACTED_SENSITIVE_ID]", raw_text or "")
-    cleaned = _IFSC_RE.sub("[REDACTED_BANK_IFSC]", cleaned)
-    cleaned = _BANK_ACCT_RE.sub("Account: [REDACTED_BANK_CREDENTIAL]", cleaned)
-    return cleaned.strip()
+    cleaned, _ = sanitize_ocr_text_with_count(raw_text)
+    return cleaned
 
 
 def parse_document_text_with_consent(doc_type: str, raw_text: str) -> dict[str, Any]:
     """Parse sanitized document text into structured welfare eligibility hints."""
-    sanitized = sanitize_ocr_text(raw_text)
+    sanitized, pii_count = sanitize_ocr_text_with_count(raw_text)
     lower = sanitized.lower()
     extracted: dict[str, Any] = {
         "doc_type": doc_type,
-        "redacted_sensitive_patterns": sanitized != (raw_text or "").strip(),
+        "redacted_sensitive_patterns": pii_count > 0,
+        "pii_redacted_count": pii_count,
     }
     suggestions: dict[str, Any] = {}
 
@@ -97,4 +108,5 @@ def parse_document_text_with_consent(doc_type: str, raw_text: str) -> dict[str, 
         "suggested_profile_updates": suggestions,
         "redacted_summary": " | ".join(summary_parts),
         "sanitized_preview": sanitized[:400],
+        "pii_redacted_count": pii_count,
     }

@@ -34,8 +34,9 @@ DEFAULT_CONSENTS = [
 
 
 class ConsentToggleIn(BaseModel):
-    consent_type: Literal["PROFILE_MATCHING", "OCR_SCAN", "FAMILY_SHARING", "VOICE_ASSIST", "OFFLINE_CACHE", "NOTIFICATIONS"]
-    granted: bool
+    consent_type: Literal["PROFILE_MATCHING", "OCR_SCAN", "FAMILY_SHARING", "VOICE_ASSIST", "OFFLINE_CACHE", "NOTIFICATIONS"] | None = None
+    granted: bool | None = None
+    consents: dict[str, bool] | None = None
 
 
 def _ensure_default_consents(db: Session, user_id: UUID):
@@ -105,31 +106,49 @@ def update_consent(
     db: Annotated[Session, Depends(get_db)],
 ):
     _ensure_default_consents(db, user.id)
-    rec = (
-        db.query(UserConsentRecord)
-        .filter(UserConsentRecord.user_id == user.id, UserConsentRecord.consent_type == payload.consent_type)
-        .first()
-    )
-    if not rec:
-        raise HTTPException(status_code=404, detail="Consent type not found.")
-    rec.granted = payload.granted
-    if payload.granted:
-        rec.granted_at = datetime.now(timezone.utc)
-        rec.revoked_at = None
-    else:
-        rec.revoked_at = datetime.now(timezone.utc)
+    updates: dict[str, bool] = {}
+    if payload.consents:
+        updates.update(payload.consents)
+    if payload.consent_type is not None and payload.granted is not None:
+        updates[payload.consent_type] = payload.granted
+    if not updates:
+        raise HTTPException(status_code=400, detail="Provide consent_type+granted or consents map.")
 
-    log_privacy_event(
-        db,
-        user_id=user.id,
-        actor_email=user.email,
-        action="CONSENT_UPDATED",
-        resource_type="UserConsentRecord",
-        details={"consent_type": payload.consent_type, "granted": payload.granted},
-    )
+    updated_records = []
+    for c_type, granted in updates.items():
+        rec = (
+            db.query(UserConsentRecord)
+            .filter(UserConsentRecord.user_id == user.id, UserConsentRecord.consent_type == c_type)
+            .first()
+        )
+        if not rec:
+            rec = UserConsentRecord(
+                user_id=user.id,
+                consent_type=c_type,
+                granted=granted,
+                purpose=f"Citizen consent for {c_type}",
+            )
+            db.add(rec)
+        rec.granted = granted
+        if granted:
+            rec.granted_at = datetime.now(timezone.utc)
+            rec.revoked_at = None
+        else:
+            rec.revoked_at = datetime.now(timezone.utc)
+        log_privacy_event(
+            db,
+            user_id=user.id,
+            actor_email=user.email,
+            action="CONSENT_UPDATED",
+            resource_type="UserConsentRecord",
+            details={"consent_type": c_type, "granted": granted},
+        )
+        updated_records.append(rec)
+
     db.commit()
-    db.refresh(rec)
-    return rec
+    for rec in updated_records:
+        db.refresh(rec)
+    return updated_records[0] if len(updated_records) == 1 else {"updated": len(updated_records), "consents": updated_records}
 
 
 @router.post("/sessions/{session_id}/revoke")
@@ -177,9 +196,11 @@ def export_my_data(
     )
     db.commit()
 
+    acct_obj = {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role}
     return {
         "exported_at": datetime.now(timezone.utc),
-        "account": {"id": user.id, "email": user.email, "full_name": user.full_name, "role": user.role},
+        "account": acct_obj,
+        "user": acct_obj,
         "profile": profile,
         "family_members": family,
         "saved_schemes": saved,

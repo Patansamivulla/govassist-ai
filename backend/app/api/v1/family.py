@@ -15,10 +15,12 @@ router = APIRouter(prefix="/family", tags=["Family Welfare Profiles"])
 
 
 class FamilyMemberIn(BaseModel):
-    full_name: str = Field(min_length=2, max_length=120)
-    relation: Literal["SELF", "SPOUSE", "CHILD", "PARENT", "DEPENDENT"]
+    full_name: str | None = Field(default=None, min_length=1, max_length=120)
+    member_label: str | None = Field(default=None, min_length=1, max_length=120)
+    relation: str | None = None
+    relationship: str | None = None
     age: int | None = Field(default=None, ge=0, le=120)
-    gender: Literal["MALE", "FEMALE", "OTHER"] | None = None
+    gender: str | None = None
     education_level: str | None = Field(default=None, max_length=100)
     occupation: str | None = Field(default=None, max_length=100)
     social_category: Literal["GENERAL", "OBC", "SC", "ST", "EWS", "MINORITY"] | None = None
@@ -28,7 +30,8 @@ class FamilyMemberIn(BaseModel):
     is_farmer: bool | None = None
     is_artisan: bool | None = None
     is_pregnant_or_lactating: bool | None = None
-    consent_granted: bool = True
+    consent_granted: bool | None = None
+    consent_confirmed: bool | None = None
 
 
 @router.get("")
@@ -50,18 +53,27 @@ def add_family_member(
     user: Annotated[UserAccount, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    if not payload.consent_granted:
+    consent_ok = payload.consent_granted if payload.consent_granted is not None else bool(payload.consent_confirmed)
+    if not consent_ok:
         raise HTTPException(
             status_code=400,
             detail="Member/guardian consent (consent_granted=true) is required to add a family welfare profile.",
         )
+    name_val = (payload.full_name or payload.member_label or "").strip()
+    if len(name_val) < 2:
+        raise HTTPException(status_code=400, detail="Member full_name or member_label is required.")
+    raw_rel = (payload.relation or payload.relationship or "DEPENDENT").strip().upper()
+    rel_val = raw_rel if raw_rel in {"SELF", "SPOUSE", "CHILD", "PARENT", "DEPENDENT"} else "DEPENDENT"
+    gender_val = payload.gender.strip().upper() if payload.gender else None
+    if gender_val not in {None, "MALE", "FEMALE", "OTHER"}:
+        gender_val = "OTHER"
 
     member = FamilyMember(
         user_id=user.id,
-        full_name=payload.full_name.strip(),
-        relation=payload.relation,
+        full_name=name_val,
+        relation=rel_val,
         age=payload.age,
-        gender=payload.gender,
+        gender=gender_val,
         education_level=payload.education_level,
         occupation=payload.occupation,
         social_category=payload.social_category,
@@ -81,7 +93,7 @@ def add_family_member(
         actor_email=user.email,
         action="FAMILY_MEMBER_ADDED",
         resource_type="FamilyMember",
-        details={"relation": payload.relation},
+        details={"relation": rel_val},
     )
     db.commit()
     db.refresh(member)

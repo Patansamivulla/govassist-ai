@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.schemes import serialize_scheme_summary
 from app.core.database import get_db
 from app.core.security import get_current_user, get_optional_user
+from app.services.scheme_resolver import resolve_scheme
 from app.models import (
     FeedbackReport,
     GovernmentOffice,
@@ -173,21 +174,18 @@ def conflict_aware_sync_reconcile(
     conflicts: list[dict] = []
 
     for raw_sid in payload.get("saved_scheme_ids", []):
-        try:
-            sid = UUID(str(raw_sid))
-        except Exception:
-            continue
-        if db.query(Scheme).filter(Scheme.id == sid).first():
-            exists = db.query(SavedScheme).filter(SavedScheme.user_id == user.id, SavedScheme.scheme_id == sid).first()
+        scheme = resolve_scheme(db, str(raw_sid))
+        if scheme:
+            exists = db.query(SavedScheme).filter(SavedScheme.user_id == user.id, SavedScheme.scheme_id == scheme.id).first()
             if not exists:
-                db.add(SavedScheme(user_id=user.id, scheme_id=sid))
-                applied.append({"type": "SAVED_SCHEME", "scheme_id": str(sid)})
+                db.add(SavedScheme(user_id=user.id, scheme_id=scheme.id))
+                applied.append({"type": "SAVED_SCHEME", "scheme_id": str(scheme.id)})
 
     for upd in payload.get("journey_updates", []):
-        try:
-            sid = UUID(str(upd.get("scheme_id")))
-        except Exception:
+        scheme = resolve_scheme(db, str(upd.get("scheme_id") or ""))
+        if not scheme:
             continue
+        sid = scheme.id
         client_ts_raw = upd.get("client_updated_at")
         try:
             client_ts = datetime.fromisoformat(str(client_ts_raw).replace("Z", "+00:00")) if client_ts_raw else datetime.now(timezone.utc)
@@ -199,15 +197,14 @@ def conflict_aware_sync_reconcile(
             UserApplicationJourney.scheme_id == sid,
         ).first()
         if journey is None:
-            if db.query(Scheme).filter(Scheme.id == sid).first():
-                journey = UserApplicationJourney(
-                    user_id=user.id,
-                    scheme_id=sid,
-                    status=str(upd.get("status") or "IN_PROGRESS"),
-                    status_source="USER_SELF_REPORTED",
-                )
-                db.add(journey)
-                applied.append({"type": "JOURNEY_CREATED", "scheme_id": str(sid)})
+            journey = UserApplicationJourney(
+                user_id=user.id,
+                scheme_id=sid,
+                status=str(upd.get("status") or "IN_PROGRESS"),
+                status_source="USER_SELF_REPORTED",
+            )
+            db.add(journey)
+            applied.append({"type": "JOURNEY_CREATED", "scheme_id": str(sid)})
             continue
 
         server_ts = journey.updated_at

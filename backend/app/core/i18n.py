@@ -42,4 +42,5 @@ MESSAGES: dict[str, dict[str, str]] = {
 
 def t(lang: str, key: str) -> str:
     safe_lang = lang if lang in SUPPORTED_LANGUAGES else "en"
-    return MESSAGES[safe_lang].get(key, MESSAGES["en"][key])
+    lang_bundle = MESSAGES.get(safe_lang, MESSAGES["en"])
+    return lang_bundle.get(key, MESSAGES["en"][key])

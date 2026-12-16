@@ -116,11 +116,19 @@ def answer_welfare_rag(
     if not chunks:
         return {
             "answer": (
-                f"{t(lang, 'advisory')} No verified scheme record in your active jurisdiction matched that query. "
+                f"{t(lang, 'disclaimer')} No verified scheme record in your active jurisdiction matched that query. "
                 "Official confirmation required — please verify directly on https://www.myscheme.gov.in/ or with your concerned government department."
             ),
-            "citations": [{"title": "myScheme Official Portal", "url": "https://www.myscheme.gov.in/", "last_verified_date": "Official confirmation required."}],
-            "grounded_in_verified_data": True,
+            "citations": [
+                {
+                    "title": "myScheme Official Portal",
+                    "scheme_name": "myScheme Official Portal",
+                    "url": "https://www.myscheme.gov.in/",
+                    "official_source_url": "https://www.myscheme.gov.in/",
+                    "last_verified_date": "Official confirmation required.",
+                }
+            ],
+            "grounded_in_verified_data": False,
             "missing_information_fallback": True,
             "matched_records": [],
         }
@@ -132,8 +140,12 @@ def answer_welfare_rag(
     for chunk in chunks:
         citations.append(
             {
+                "scheme_id": chunk["id"],
                 "title": chunk["title"],
+                "scheme_name": chunk["title"],
+                "jurisdiction_level": chunk["jurisdiction_level"],
                 "url": chunk["official_source_url"],
+                "official_source_url": chunk["official_source_url"],
                 "application_url": chunk["official_application_url"],
                 "last_verified_date": chunk["last_verified_date"],
             }
@@ -164,7 +176,7 @@ def answer_welfare_rag(
 
     office_count = db.query(GovernmentOffice).filter(GovernmentOffice.verification_status == "VERIFIED").count()
     answer_segments.append(
-        f"({t(lang, 'advisory')} Grounded in verified database records with {office_count} verified office facilitation types.)"
+        f"({t(lang, 'disclaimer')} Grounded in verified database records with {office_count} verified office facilitation types.)"
     )
 
     return {
