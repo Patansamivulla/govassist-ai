@@ -6,6 +6,8 @@ interface LanguageCtx {
   language: SupportedLanguage;
   setLanguage: (lang: SupportedLanguage) => void;
   t: (key: string) => string;
+  accessibleMode: boolean;
+  setAccessibleMode: (enabled: boolean) => void;
 }
 
 const VALID_CODES = new Set(Object.keys(LANGUAGE_LABELS));
@@ -19,6 +21,10 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return init;
   });
 
+  const [accessibleMode, setAccessibleModeState] = useState<boolean>(() => {
+    return localStorage.getItem("govassist_accessible_mode") === "true";
+  });
+
   const setLanguage = (lang: SupportedLanguage) => {
     const safe: SupportedLanguage = VALID_CODES.has(lang) ? lang : "en";
     localStorage.setItem("govassist_lang", safe);
@@ -26,9 +32,18 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setLanguageState(safe);
   };
 
+  const setAccessibleMode = (enabled: boolean) => {
+    localStorage.setItem("govassist_accessible_mode", String(enabled));
+    setAccessibleModeState(enabled);
+  };
+
   const t = (key: string) => UI_TEXT[language]?.[key] || UI_TEXT.en[key] || key;
 
-  return <LanguageContext.Provider value={{ language, setLanguage, t }}>{children}</LanguageContext.Provider>;
+  return (
+    <LanguageContext.Provider value={{ language, setLanguage, t, accessibleMode, setAccessibleMode }}>
+      {children}
+    </LanguageContext.Provider>
+  );
 };
 
 export function useLanguage() {

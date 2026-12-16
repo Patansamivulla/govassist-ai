@@ -10,6 +10,15 @@ import { LANGUAGE_LABELS, UI_TEXT } from "../i18n/translations";
 import { localizeSchemeBenefits, localizeSchemeName } from "../i18n/localizedContent";
 import { haversineKm } from "../services/locationFinder";
 import { findVoiceForLanguage } from "../services/speech";
+import {
+  answerWelfareRagLocally,
+  clearOfflineMutations,
+  enqueueOfflineMutation,
+  estimateBenefitsLocally,
+  listPendingOfflineMutations,
+  parseOcrDocumentLocally,
+  sanitizeOcrTextClient,
+} from "../services/offlineSync";
 import { UserProfile } from "../types";
 
 describe("GovAssist AI All-India Jurisdictions & Recommendation Engine", () => {
@@ -237,5 +246,64 @@ describe("GovAssist AI All-India Jurisdictions & Recommendation Engine", () => {
     const ntr = VERIFIED_SCHEMES.find((s) => s.id === "sch-ap-ntr-bharosa")!;
     expect(localizeSchemeName(ntr, "te")).toContain("ఎన్టీఆర్ భరోసా");
     expect(localizeSchemeBenefits(ntr, "te")).toContain("పెన్షన్");
+  });
+
+  it("redacts 12-digit Aadhaar and bank details in consent-based OCR parser", () => {
+    const { sanitized, piiRedactedCount } = sanitizeOcrTextClient(
+      "Income Rs 110000 OBC Aadhaar 1234 5678 9012 Account: 9876543210123"
+    );
+    expect(piiRedactedCount).toBeGreaterThanOrEqual(2);
+    expect(sanitized).not.toContain("1234 5678 9012");
+    expect(sanitized).not.toContain("9876543210123");
+
+    expect(() => parseOcrDocumentLocally("INCOME_CERTIFICATE", "doc.txt", "Income Rs 110000", false)).toThrow();
+    const parsed = parseOcrDocumentLocally("INCOME_CERTIFICATE", "doc.txt", "Annual Income Rs 110000 OBC BPL", true);
+    expect(parsed.suggested_profile_updates.annual_income).toBe(110000);
+    expect(parsed.suggested_profile_updates.is_bpl).toBe(true);
+  });
+
+  it("grounds RAG answers in verified jurisdiction records and calculates benefits estimate", () => {
+    const profile: UserProfile = {
+      state_ut_id: "st-ap",
+      district_id: "d-ap-1",
+      city_village: "Guntur",
+      residence_type: "RURAL",
+      age: 38,
+      gender: "MALE",
+      annual_income: 95000,
+      occupation: "Farmer",
+      education_level: "10th",
+      family_size: 4,
+      social_category: "OBC",
+      is_bpl: true,
+      has_disability: false,
+      is_student: false,
+      is_farmer: true,
+      is_artisan: false,
+      is_pregnant_or_lactating: false,
+      owns_pucca_house: false,
+      preferred_language: "en",
+    };
+
+    const grounded = answerWelfareRagLocally("How do farmers apply for PM-KISAN?", profile, VERIFIED_SCHEMES);
+    expect(grounded.grounded_in_verified_data).toBe(true);
+    expect(grounded.citations.length).toBeGreaterThan(0);
+
+    const unknown = answerWelfareRagLocally("nonexistent_mars_grant_xyz123", profile, VERIFIED_SCHEMES);
+    expect(unknown.grounded_in_verified_data).toBe(false);
+    expect(unknown.answer).toContain("Official confirmation required");
+
+    const est = estimateBenefitsLocally(profile, VERIFIED_SCHEMES, []);
+    expect(est.likely_eligible_count).toBeGreaterThan(0);
+    expect(est.estimated_annual_direct_inr + est.estimated_onetime_or_milestone_inr).toBeGreaterThan(0);
+  });
+
+  it("queues and clears offline mutations for conflict-aware sync", () => {
+    clearOfflineMutations();
+    expect(listPendingOfflineMutations()).toHaveLength(0);
+    enqueueOfflineMutation("JOURNEY_UPDATE", { scheme_id: "sch-pm-kisan", status: "SUBMITTED" });
+    expect(listPendingOfflineMutations()).toHaveLength(1);
+    clearOfflineMutations();
+    expect(listPendingOfflineMutations()).toHaveLength(0);
   });
 });

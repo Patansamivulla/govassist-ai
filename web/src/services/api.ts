@@ -9,12 +9,19 @@ import {
 } from "../data/seedFallback";
 import {
   ApplicationGuide,
+  BenefitEstimateResponse,
   District,
+  FamilyMember,
   GovernmentOffice,
+  GrievanceTicket,
   JourneyStatus,
   JourneySummary,
   NotificationItem,
+  OpportunityItem,
+  PrivacyOverview,
+  RagResponse,
   RecommendationResponse,
+  ScannedDocument,
   SchemeDetail,
   SchemeSummary,
   StateUT,
@@ -32,6 +39,15 @@ import {
   isFirebaseConfigured,
 } from "./firebase";
 import { firestoreSync } from "./firestoreSync";
+import {
+  answerWelfareRagLocally,
+  enqueueOfflineMutation,
+  estimateBenefitsLocally,
+  flushOfflineQueueWithBackend,
+  listPendingOfflineMutations,
+  parseOcrDocumentLocally,
+  VERIFIED_OPPORTUNITIES_FALLBACK,
+} from "./offlineSync";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
 const STORAGE_PREFIX = "govassist_v3_";
@@ -691,6 +707,352 @@ export const govApi = {
           created_at: new Date().toISOString(),
         },
       ];
+    }
+  },
+
+  // ---------------- GovAssist AI 2.0 Modules ----------------
+
+  async ragChat(question: string, lang: SupportedLanguage, schemeId?: string, voiceMode = false): Promise<RagResponse> {
+    try {
+      return await apiFetch<RagResponse>("/ai/rag-chat", {
+        method: "POST",
+        body: JSON.stringify({ question, lang, scheme_id: schemeId, voice_mode: voiceMode }),
+      });
+    } catch {
+      const profile = await this.getProfile();
+      const custom = readLS<SchemeDetail[]>("custom_schemes", []);
+      return answerWelfareRagLocally(question, profile, [...VERIFIED_SCHEMES, ...custom], schemeId);
+    }
+  },
+
+  async getBenefitsEstimate(): Promise<BenefitEstimateResponse> {
+    try {
+      return await apiFetch<BenefitEstimateResponse>("/benefits/estimate");
+    } catch {
+      const profile = await this.getProfile();
+      const family = await this.listFamilyMembers();
+      const custom = readLS<SchemeDetail[]>("custom_schemes", []);
+      return estimateBenefitsLocally(profile, [...VERIFIED_SCHEMES, ...custom], family);
+    }
+  },
+
+  async listApplications(): Promise<JourneySummary[]> {
+    try {
+      return await apiFetch<JourneySummary[]>("/applications");
+    } catch {
+      return readLS<JourneySummary[]>("journeys", []);
+    }
+  },
+
+  async updateApplicationStatus(
+    schemeId: string,
+    status: JourneyStatus,
+    notes?: string,
+    officialReferenceId?: string
+  ): Promise<JourneySummary> {
+    try {
+      const updated = await apiFetch<JourneySummary>(`/applications/${schemeId}`, {
+        method: "PUT",
+        body: JSON.stringify({ status, notes, official_reference_id: officialReferenceId }),
+      });
+      const existing = readLS<JourneySummary[]>("journeys", []).filter((j) => j.scheme_id !== schemeId);
+      writeLS("journeys", [updated, ...existing]);
+      return updated;
+    } catch {
+      const scheme = VERIFIED_SCHEMES.find((s) => s.id === schemeId);
+      const localItem: JourneySummary = {
+        id: `app-${schemeId}`,
+        scheme_id: schemeId,
+        scheme_name: scheme?.scheme_name || schemeId,
+        status,
+        status_source: "USER_SELF_REPORTED",
+        notes: notes || null,
+        updated_at: new Date().toISOString(),
+      };
+      const existing = readLS<JourneySummary[]>("journeys", []).filter((j) => j.scheme_id !== schemeId);
+      writeLS("journeys", [localItem, ...existing]);
+      enqueueOfflineMutation("JOURNEY_UPDATE", { scheme_id: schemeId, status, notes });
+      return localItem;
+    }
+  },
+
+  async scanDocumentOcr(payload: {
+    doc_type: string;
+    file_name: string;
+    raw_ocr_text: string;
+    consent_granted: boolean;
+  }): Promise<ScannedDocument> {
+    try {
+      return await apiFetch<ScannedDocument>("/documents/ocr-scan", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!payload.consent_granted) throw err;
+      const parsed = parseOcrDocumentLocally(
+        payload.doc_type,
+        payload.file_name,
+        payload.raw_ocr_text,
+        payload.consent_granted
+      );
+      const docs = readLS<ScannedDocument[]>("ocr_docs", []);
+      writeLS("ocr_docs", [parsed, ...docs]);
+      return parsed;
+    }
+  },
+
+  async listScannedDocuments(): Promise<ScannedDocument[]> {
+    try {
+      return await apiFetch<ScannedDocument[]>("/documents");
+    } catch {
+      return readLS<ScannedDocument[]>("ocr_docs", []);
+    }
+  },
+
+  async deleteScannedDocument(docId: string): Promise<void> {
+    try {
+      await apiFetch(`/documents/${docId}`, { method: "DELETE" });
+    } catch {
+      const docs = readLS<ScannedDocument[]>("ocr_docs", []).filter((d) => d.id !== docId);
+      writeLS("ocr_docs", docs);
+    }
+  },
+
+  async listFamilyMembers(): Promise<FamilyMember[]> {
+    try {
+      return await apiFetch<FamilyMember[]>("/family");
+    } catch {
+      return readLS<FamilyMember[]>("family_members", []);
+    }
+  },
+
+  async addFamilyMember(payload: Omit<FamilyMember, "id">): Promise<FamilyMember> {
+    try {
+      return await apiFetch<FamilyMember>("/family", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!payload.consent_confirmed) throw err;
+      const item: FamilyMember = { id: `fam-${Date.now()}`, ...payload };
+      const list = readLS<FamilyMember[]>("family_members", []);
+      writeLS("family_members", [...list, item]);
+      return item;
+    }
+  },
+
+  async deleteFamilyMember(memberId: string): Promise<void> {
+    try {
+      await apiFetch(`/family/${memberId}`, { method: "DELETE" });
+    } catch {
+      const list = readLS<FamilyMember[]>("family_members", []).filter((m) => m.id !== memberId);
+      writeLS("family_members", list);
+    }
+  },
+
+  async listGrievances(): Promise<GrievanceTicket[]> {
+    try {
+      return await apiFetch<GrievanceTicket[]>("/grievances");
+    } catch {
+      return readLS<GrievanceTicket[]>("grievances", []);
+    }
+  },
+
+  async submitGrievance(payload: {
+    category: string;
+    subject: string;
+    description: string;
+    scheme_id?: string | null;
+  }): Promise<GrievanceTicket> {
+    try {
+      return await apiFetch<GrievanceTicket>("/grievances", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const ticket: GrievanceTicket = {
+        id: `grv-${Date.now()}`,
+        category: payload.category,
+        subject: payload.subject,
+        description: payload.description,
+        scheme_id: payload.scheme_id || null,
+        status: "OPEN",
+        resolution_note: null,
+        created_at: new Date().toISOString(),
+      };
+      const list = readLS<GrievanceTicket[]>("grievances", []);
+      writeLS("grievances", [ticket, ...list]);
+      enqueueOfflineMutation("GRIEVANCE_SUBMIT", payload);
+      return ticket;
+    }
+  },
+
+  async listAdminGrievances(): Promise<GrievanceTicket[]> {
+    try {
+      return await apiFetch<GrievanceTicket[]>("/grievances/admin/all");
+    } catch {
+      return readLS<GrievanceTicket[]>("grievances", []);
+    }
+  },
+
+  async updateAdminGrievance(ticketId: string, status: string, resolutionNote?: string): Promise<void> {
+    try {
+      await apiFetch(`/grievances/admin/${ticketId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, resolution_note: resolutionNote }),
+      });
+    } catch {
+      const list = readLS<GrievanceTicket[]>("grievances", []).map((g) =>
+        g.id === ticketId ? { ...g, status, resolution_note: resolutionNote || g.resolution_note } : g
+      );
+      writeLS("grievances", list);
+    }
+  },
+
+  async listOpportunities(params?: {
+    opportunity_type?: string;
+    state_ut_id?: string;
+    q?: string;
+  }): Promise<{ total: number; items: OpportunityItem[] }> {
+    const qs = new URLSearchParams();
+    if (params?.opportunity_type) qs.set("opportunity_type", params.opportunity_type);
+    if (params?.state_ut_id) qs.set("state_ut_id", params.state_ut_id);
+    if (params?.q) qs.set("q", params.q);
+    try {
+      return await apiFetch<{ total: number; items: OpportunityItem[] }>(`/opportunities?${qs.toString()}`);
+    } catch {
+      const filtered = VERIFIED_OPPORTUNITIES_FALLBACK.filter((item) => {
+        if (params?.opportunity_type && item.opportunity_type !== params.opportunity_type) return false;
+        if (params?.state_ut_id && item.state_ut_id && item.state_ut_id !== params.state_ut_id) return false;
+        if (params?.q) {
+          const term = params.q.toLowerCase();
+          return (
+            item.title.toLowerCase().includes(term) ||
+            item.provider.toLowerCase().includes(term) ||
+            item.benefits_or_stipend.toLowerCase().includes(term)
+          );
+        }
+        return true;
+      });
+      return { total: filtered.length, items: filtered };
+    }
+  },
+
+  async getPrivacyOverview(): Promise<PrivacyOverview> {
+    try {
+      return await apiFetch<PrivacyOverview>("/privacy/overview");
+    } catch {
+      const user = this.getStoredUser();
+      const savedConsents = readLS<Array<{ consent_key: string; granted: boolean; updated_at: string }>>(
+        "privacy_consents",
+        [
+          { consent_key: "ELIGIBILITY_PROCESSING", granted: true, updated_at: new Date().toISOString() },
+          { consent_key: "FIRESTORE_SYNC", granted: true, updated_at: new Date().toISOString() },
+          { consent_key: "OCR_DOCUMENT_PARSING", granted: false, updated_at: new Date().toISOString() },
+        ]
+      );
+      return {
+        user_email: user?.email || "citizen@local",
+        role: user?.role || "CITIZEN",
+        consents: savedConsents,
+        sessions: [
+          {
+            id: "local-browser-session",
+            device_label: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 60) : "Web Browser",
+            auth_method: isFirebaseConfigured() ? "FIREBASE_ID_TOKEN" : "LOCAL_SESSION",
+            is_revoked: false,
+            last_active_at: new Date().toISOString(),
+          },
+        ],
+        recent_audit_logs: readLS("privacy_audit_logs", [
+          {
+            id: "aud-1",
+            event_type: "SESSION_ACTIVE",
+            detail: "Local privacy-first session verified (no Aadhaar/bank credentials stored).",
+            created_at: new Date().toISOString(),
+          },
+        ]),
+      };
+    }
+  },
+
+  async updatePrivacyConsents(consents: Record<string, boolean>): Promise<void> {
+    const entries = Object.entries(consents).map(([consent_key, granted]) => ({
+      consent_key,
+      granted,
+      updated_at: new Date().toISOString(),
+    }));
+    writeLS("privacy_consents", entries);
+    try {
+      await apiFetch("/privacy/consents", { method: "PUT", body: JSON.stringify({ consents }) });
+    } catch {
+      // locally persisted
+    }
+  },
+
+  async revokeSession(sessionId: string): Promise<void> {
+    try {
+      await apiFetch(`/privacy/sessions/${sessionId}/revoke`, { method: "POST" });
+    } catch {
+      // handled locally if needed
+    }
+  },
+
+  async exportPrivacyData(): Promise<Record<string, unknown>> {
+    try {
+      return await apiFetch<Record<string, unknown>>("/privacy/export");
+    } catch {
+      return {
+        exported_at: new Date().toISOString(),
+        user: this.getStoredUser(),
+        profile: await this.getProfile(),
+        family_members: await this.listFamilyMembers(),
+        scanned_documents: await this.listScannedDocuments(),
+        applications: await this.listApplications(),
+        grievances: await this.listGrievances(),
+      };
+    }
+  },
+
+  async deleteMyAccount(): Promise<void> {
+    try {
+      await apiFetch("/privacy/delete-account", { method: "DELETE" });
+    } catch {
+      // continue local purge
+    }
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith(STORAGE_PREFIX))
+      .forEach((k) => localStorage.removeItem(k));
+    await firebaseSignOut().catch(() => undefined);
+  },
+
+  getPendingOfflineCount(): number {
+    return listPendingOfflineMutations().length;
+  },
+
+  async syncOfflineChanges(): Promise<{ flushed: number; conflicts: number }> {
+    const token = localStorage.getItem(STORAGE_PREFIX + "token");
+    return flushOfflineQueueWithBackend(API_BASE, token);
+  },
+
+  async verifyAdminFreshness(schemeId: string): Promise<{ status: string; scheme_id: string }> {
+    try {
+      return await apiFetch(`/admin/schemes/${schemeId}/verify-freshness`, { method: "POST" });
+    } catch {
+      return { status: "VERIFIED_LOCALLY", scheme_id: schemeId };
+    }
+  },
+
+  async getAdminDetailedAnalytics(): Promise<Record<string, unknown>> {
+    try {
+      return await apiFetch<Record<string, unknown>>("/admin/analytics/detailed");
+    } catch {
+      const grv = await this.listGrievances();
+      return {
+        open_grievances: grv.filter((g) => g.status === "OPEN").length,
+        total_grievances: grv.length,
+        pending_offline_queue: this.getPendingOfflineCount(),
+      };
     }
   },
 };

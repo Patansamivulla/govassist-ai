@@ -1,15 +1,24 @@
 import React, { useState } from "react";
 import {
+  AccessibilityNew,
+  AccountBalanceWallet,
   AccountCircle,
   AdminPanelSettings,
+  AssignmentTurnedIn,
   Bookmark,
   Dashboard,
+  DocumentScanner,
   Explore,
+  FamilyRestroom,
   Logout,
   Menu as MenuIcon,
   Notifications,
   Recommend,
+  ReportProblem,
+  School,
+  Security,
   Settings,
+  SmartToy,
   Translate,
 } from "@mui/icons-material";
 import {
@@ -38,7 +47,7 @@ const DRAWER_WIDTH = 256;
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { user, logout } = useAuth();
-  const { language, setLanguage, t } = useLanguage();
+  const { language, setLanguage, t, accessibleMode, setAccessibleMode } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -46,6 +55,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     { label: t("navDashboard"), to: "/dashboard", icon: <Dashboard /> },
     { label: t("navRecommendations"), to: "/recommendations", icon: <Recommend /> },
     { label: t("navExplorer"), to: "/schemes", icon: <Explore /> },
+    { label: "AI Assistant", to: "/assistant", icon: <SmartToy /> },
+    { label: "Benefits Estimator", to: "/benefits", icon: <AccountBalanceWallet /> },
+    { label: "Application Tracker", to: "/tracking", icon: <AssignmentTurnedIn /> },
+    { label: "OCR Documents", to: "/documents", icon: <DocumentScanner /> },
+    { label: "Family Welfare", to: "/family", icon: <FamilyRestroom /> },
+    { label: "Opportunities", to: "/opportunities", icon: <School /> },
+    { label: "Grievances", to: "/grievances", icon: <ReportProblem /> },
+    { label: "Privacy Centre", to: "/privacy", icon: <Security /> },
     { label: t("navSaved"), to: "/saved", icon: <Bookmark /> },
     { label: t("navProfile"), to: "/profile", icon: <AccountCircle /> },
     { label: t("navNotifications"), to: "/notifications", icon: <Notifications /> },
@@ -66,7 +83,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {t("platformSub")}
         </Typography>
       </Box>
-      <List sx={{ flex: 1, px: 1.5, py: 2 }}>
+      <List sx={{ flex: 1, px: 1.5, py: 2, overflowY: "auto" }}>
         {navItems.map((item) => {
           const active = location.pathname.startsWith(item.to);
           return (
@@ -133,6 +150,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <Typography variant="subtitle1" sx={{ fontWeight: 700, flexGrow: 1 }} noWrap>
             {t("tagline")}
           </Typography>
+          <IconButton
+            size="small"
+            color={accessibleMode ? "primary" : "default"}
+            onClick={() => setAccessibleMode(!accessibleMode)}
+            aria-label="Toggle Accessible Assisted Mode"
+            sx={{ display: { xs: "none", sm: "inline-flex" } }}
+          >
+            <AccessibilityNew fontSize="small" />
+          </IconButton>
           <Chip label={t("jurisdictionsBadge")} size="small" color="primary" variant="outlined" sx={{ display: { xs: "none", sm: "flex" } }} />
           <Translate fontSize="small" color="action" />
           <Select

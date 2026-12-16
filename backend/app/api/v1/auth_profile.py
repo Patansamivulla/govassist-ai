@@ -1,11 +1,17 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import create_access_token, get_current_user, hash_password, verify_password
+from app.core.security import (
+    get_current_user,
+    hash_password,
+    log_privacy_event,
+    record_user_session,
+    verify_password,
+)
 from app.models import UserAccount, UserProfile
 from app.schemas.api_schemas import (
     AuthResponse,
@@ -19,7 +25,7 @@ router = APIRouter(tags=["Authentication & Profile"])
 
 
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: Annotated[Session, Depends(get_db)]):
+def register(payload: RegisterRequest, db: Annotated[Session, Depends(get_db)], request: Request):
     clean_email = payload.email.strip().lower()
     assigned_role = "ADMIN" if clean_email == settings.admin_email.strip().lower() else "CITIZEN"
     existing = db.query(UserAccount).filter(UserAccount.email == clean_email).first()
@@ -38,10 +44,19 @@ def register(payload: RegisterRequest, db: Annotated[Session, Depends(get_db)]):
 
     profile = UserProfile(user_id=user.id, preferred_language=payload.preferred_language)
     db.add(profile)
+    token = record_user_session(db, user, platform="WEB", device_label=request.headers.get("user-agent", "Citizen Client"))
+    log_privacy_event(
+        db,
+        user_id=user.id,
+        actor_email=user.email,
+        action="USER_REGISTERED",
+        resource_type="UserAccount",
+        resource_id=str(user.id),
+        ip_addr=request.client.host if request.client else None,
+    )
     db.commit()
     db.refresh(user)
 
-    token = create_access_token(str(user.id), user.email, user.role)
     return AuthResponse(
         access_token=token,
         user_id=user.id,
@@ -52,7 +67,7 @@ def register(payload: RegisterRequest, db: Annotated[Session, Depends(get_db)]):
 
 
 @router.post("/auth/login", response_model=AuthResponse)
-def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
+def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)], request: Request):
     clean_email = payload.email.strip().lower()
     user = db.query(UserAccount).filter(UserAccount.email == clean_email).first()
     if not user or not user.password_hash or not verify_password(payload.password, user.password_hash):
@@ -60,9 +75,19 @@ def login(payload: LoginRequest, db: Annotated[Session, Depends(get_db)]):
 
     if clean_email == settings.admin_email.strip().lower() and user.role != "ADMIN":
         user.role = "ADMIN"
-        db.commit()
 
-    token = create_access_token(str(user.id), user.email, user.role)
+    token = record_user_session(db, user, platform="WEB", device_label=request.headers.get("user-agent", "Citizen Client"))
+    log_privacy_event(
+        db,
+        user_id=user.id,
+        actor_email=user.email,
+        action="USER_LOGIN",
+        resource_type="UserSession",
+        resource_id=str(user.id),
+        ip_addr=request.client.host if request.client else None,
+    )
+    db.commit()
+
     return AuthResponse(
         access_token=token,
         user_id=user.id,
@@ -101,6 +126,7 @@ def upsert_profile(
     payload: UserProfileIn,
     user: Annotated[UserAccount, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    request: Request,
 ):
     profile = db.query(UserProfile).filter(UserProfile.user_id == user.id).first()
     if not profile:
@@ -110,6 +136,15 @@ def upsert_profile(
     for field, value in payload.model_dump().items():
         setattr(profile, field, value)
 
+    log_privacy_event(
+        db,
+        user_id=user.id,
+        actor_email=user.email,
+        action="PROFILE_UPDATED",
+        resource_type="UserProfile",
+        resource_id=str(user.id),
+        ip_addr=request.client.host if request.client else None,
+    )
     db.commit()
     db.refresh(profile)
     return profile

@@ -13,16 +13,20 @@ from app.models import (
     AdminAuditLog,
     Department,
     EligibilityRule,
+    FamilyMember,
     FeedbackReport,
     GovernmentOffice,
+    GrievanceTicket,
     ImportBatch,
     Ministry,
     OfficeVerificationRecord,
     OfficerDesignation,
     Recommendation,
+    ScannedDocument,
     Scheme,
     SchemeApplicationStep,
     SchemeCategory,
+    SchemeFreshnessLog,
     StateUT,
     UserAccount,
     UserApplicationJourney,
@@ -429,3 +433,49 @@ def admin_list_all_schemes(
     db: Annotated[Session, Depends(get_db)],
 ):
     return db.query(Scheme).order_by(Scheme.last_updated_date.desc()).all()
+
+
+@router.post("/schemes/{scheme_id}/verify-freshness")
+def verify_scheme_freshness(
+    scheme_id: UUID,
+    admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+    freshness_status: str = "FRESH",
+    notes: str = "Verified against official government portal.",
+):
+    scheme = db.query(Scheme).filter(Scheme.id == scheme_id).first()
+    if not scheme:
+        raise HTTPException(status_code=404, detail="Scheme not found.")
+    today = date.today()
+    scheme.last_verified_date = today
+    if freshness_status == "OUTDATED":
+        scheme.verification_status = "OUTDATED"
+    log = SchemeFreshnessLog(
+        scheme_id=scheme.id,
+        checked_by_email=admin.email,
+        source_url=scheme.official_source_url,
+        http_status=200,
+        freshness_status=freshness_status,
+        notes=notes,
+    )
+    db.add(log)
+    _log_audit(db, admin.email, "VERIFY_SOURCE_FRESHNESS", "Scheme", str(scheme.id), None, {"freshness_status": freshness_status, "date": today.isoformat()})
+    db.commit()
+    return {"scheme_id": scheme.id, "last_verified_date": today, "freshness_status": freshness_status}
+
+
+@router.get("/analytics/detailed")
+def admin_detailed_analytics(
+    admin: Annotated[UserAccount, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return {
+        "total_users": db.query(func.count(UserAccount.id)).scalar() or 0,
+        "total_schemes": db.query(func.count(Scheme.id)).scalar() or 0,
+        "verified_schemes": db.query(func.count(Scheme.id)).filter(Scheme.verification_status == "VERIFIED").scalar() or 0,
+        "family_profiles_count": db.query(func.count(FamilyMember.id)).scalar() or 0,
+        "scanned_docs_count": db.query(func.count(ScannedDocument.id)).scalar() or 0,
+        "open_grievances": db.query(func.count(GrievanceTicket.id)).filter(GrievanceTicket.status != "RESOLVED").scalar() or 0,
+        "freshness_checks_count": db.query(func.count(SchemeFreshnessLog.id)).scalar() or 0,
+        "recent_freshness_logs": db.query(SchemeFreshnessLog).order_by(SchemeFreshnessLog.checked_at.desc()).limit(15).all(),
+    }

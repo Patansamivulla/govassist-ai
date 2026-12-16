@@ -22,7 +22,7 @@ import {
 import { CloudUpload, Delete, Sync, VerifiedUser } from "@mui/icons-material";
 import { ALL_36_STATES_UTS, CATEGORIES } from "../data/seedFallback";
 import { govApi } from "../services/api";
-import { SchemeDetail } from "../types";
+import { GrievanceTicket, SchemeDetail } from "../types";
 
 export const AdminDashboardPage: React.FC = () => {
   const [tab, setTab] = useState(0);
@@ -30,6 +30,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [analytics, setAnalytics] = useState<Awaited<ReturnType<typeof govApi.getAdminAnalytics>> | null>(null);
   const [users, setUsers] = useState<Array<{ id: string; email: string; full_name: string; role: string; is_active: boolean }>>([]);
   const [auditLogs, setAuditLogs] = useState<Array<{ id: string; actor_email: string; action: string; entity_type: string; created_at: string }>>([]);
+  const [grievances, setGrievances] = useState<GrievanceTicket[]>([]);
+  const [detailedAnalytics, setDetailedAnalytics] = useState<Record<string, unknown>>({});
 
   const [newName, setNewName] = useState("");
   const [newStateId, setNewStateId] = useState("");
@@ -42,16 +44,20 @@ export const AdminDashboardPage: React.FC = () => {
   const [statusBanner, setStatusBanner] = useState("");
 
   const loadAll = async () => {
-    const [an, sc, us, lg] = await Promise.all([
+    const [an, sc, us, lg, gr, det] = await Promise.all([
       govApi.getAdminAnalytics(),
       govApi.getAdminSchemes(),
       govApi.getAdminUsers(),
       govApi.getAdminAuditLogs(),
+      govApi.listAdminGrievances(),
+      govApi.getAdminDetailedAnalytics(),
     ]);
     setAnalytics(an);
     setSchemes(sc);
     setUsers(us);
     setAuditLogs(lg);
+    setGrievances(gr);
+    setDetailedAnalytics(det);
   };
 
   useEffect(() => {
@@ -183,6 +189,7 @@ export const AdminDashboardPage: React.FC = () => {
         <Tab label="CSV/JSON Import & Coverage (36)" />
         <Tab label="User Accounts & Categories" />
         <Tab label="Audit Logs" />
+        <Tab label="Grievances & 2.0 Freshness" />
       </Tabs>
 
       {tab === 0 && (
@@ -257,6 +264,18 @@ export const AdminDashboardPage: React.FC = () => {
                       <TableCell>
                         <Stack direction="row" spacing={1}>
                           <Button size="small" variant="outlined" color="success" onClick={() => handleVerify(s.id)}>Verify</Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            onClick={() =>
+                              govApi.verifyAdminFreshness(s.id).then((r) => {
+                                setStatusBanner(`Freshness check completed: ${r.status}`);
+                                loadAll();
+                              })
+                            }
+                          >
+                            Freshness
+                          </Button>
                           <Button size="small" variant="outlined" color="warning" onClick={() => handleOutdated(s.id)}>Outdated</Button>
                           <Button size="small" variant="outlined" color="error" startIcon={<Delete />} onClick={() => handleDelete(s.id)}>Delete</Button>
                         </Stack>
@@ -373,6 +392,52 @@ export const AdminDashboardPage: React.FC = () => {
             </Table>
           </CardContent>
         </Card>
+      )}
+
+      {tab === 4 && (
+        <Stack spacing={3}>
+          <Card>
+            <CardContent>
+              <Typography variant="h6" gutterBottom>GovAssist 2.0 Operational Telemetry</Typography>
+              <Typography variant="body2" color="text.secondary">
+                {JSON.stringify(detailedAnalytics)}
+              </Typography>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent>
+              <Typography variant="h6" gutterBottom>Citizen Grievance Queue ({grievances.length})</Typography>
+              {grievances.length === 0 ? (
+                <Alert severity="info">No pending citizen grievances.</Alert>
+              ) : (
+                <Stack spacing={1.5}>
+                  {grievances.map((g) => (
+                    <Card key={g.id} variant="outlined">
+                      <CardContent>
+                        <Stack direction="row" justifyContent="space-between" alignItems="center">
+                          <div>
+                            <Typography variant="subtitle1">{g.subject}</Typography>
+                            <Typography variant="body2" color="text.secondary">{g.description}</Typography>
+                          </div>
+                          <Stack direction="row" spacing={1}>
+                            <Chip size="small" label={g.status} color={g.status === "RESOLVED" ? "success" : "warning"} />
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => govApi.updateAdminGrievance(g.id, "RESOLVED", "Reviewed & verified by administrator.").then(loadAll)}
+                            >
+                              Mark Resolved
+                            </Button>
+                          </Stack>
+                        </Stack>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </Stack>
+              )}
+            </CardContent>
+          </Card>
+        </Stack>
       )}
     </Stack>
   );

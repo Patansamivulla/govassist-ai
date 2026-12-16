@@ -28,6 +28,16 @@ from app.models.scheme import (
     SchemeDocument,
 )
 from app.models.user import UserAccount, UserProfile
+from app.models.v2_modules import (
+    FamilyMember,
+    GrievanceTicket,
+    OpportunityListing,
+    PrivacyAuditLog,
+    ScannedDocument,
+    SchemeFreshnessLog,
+    UserConsentRecord,
+    UserSession,
+)
 
 __all__ = [
     "StateUT",
@@ -57,4 +67,12 @@ __all__ = [
     "FeedbackReport",
     "ImportBatch",
     "AdminAuditLog",
+    "FamilyMember",
+    "ScannedDocument",
+    "GrievanceTicket",
+    "UserConsentRecord",
+    "PrivacyAuditLog",
+    "UserSession",
+    "OpportunityListing",
+    "SchemeFreshnessLog",
 ]

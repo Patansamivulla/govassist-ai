@@ -944,7 +944,10 @@ def seed_all(db: Session) -> None:
             )
         )
 
+    from app.services.opportunities_seed import seed_opportunities
+
     db.commit()
+    seed_opportunities(db)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:govassist_ai_mobile/data/verified_catalog.dart';
 import 'package:govassist_ai_mobile/l10n/app_localizations.dart';
+import 'package:govassist_ai_mobile/services/api_sync_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('Covers all 36 Indian States and Union Territories with strict jurisdiction isolation', () {
@@ -124,5 +126,36 @@ void main() {
         expect((guide['documents'] as List).isNotEmpty, true);
       });
     }
+  });
+
+  group('GovAssist AI 2.0 OCR Redaction, RAG Groundedness, Benefits & Privacy', () {
+    test('OCR sanitizer scrubs 12-digit Aadhaar and bank details', () {
+      final res = ApiSyncService.sanitizeOcrText('Income Rs 95000 Aadhaar 1234 5678 9012 Account: 998877665544');
+      expect(res.redactedCount, greaterThanOrEqualTo(2));
+      expect(res.sanitized.contains('1234 5678 9012'), false);
+      expect(res.sanitized.contains('998877665544'), false);
+    });
+
+    test('RAG assistant, benefits estimator, family & privacy lifecycle work offline-first', () async {
+      SharedPreferences.setMockInitialValues({});
+      final api = ApiSyncService();
+      await api.loadSession();
+
+      final grounded = await api.askWelfareRag('Where do farmers apply for PM-KISAN?');
+      expect(grounded['grounded_in_verified_data'], true);
+
+      final unknown = await api.askWelfareRag('xyzzyunmatchedquery987');
+      expect(unknown['grounded_in_verified_data'], false);
+      expect(unknown['answer'].toString().contains('Official confirmation required'), true);
+
+      final est = await api.computeBenefitsEstimate();
+      expect(est.containsKey('estimated_annual_direct_inr'), true);
+
+      await api.addFamilyMember({'member_label': 'Father', 'relationship': 'Parent', 'age': 62, 'consent_confirmed': true});
+      expect((await api.fetchFamilyMembers()).length, 1);
+
+      final exportData = await api.exportPrivacyData();
+      expect((exportData['family_members'] as List).length, 1);
+    });
   });
 }

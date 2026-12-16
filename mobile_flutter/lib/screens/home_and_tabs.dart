@@ -5,9 +5,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../data/verified_catalog.dart';
 import '../l10n/app_localizations.dart';
 import '../models/models.dart';
-npm '../services/api_sync_service.dart';
+import '../services/api_sync_service.dart';
 import 'application_guide_screen.dart';
 import 'splash_onboarding_auth.dart';
+import 'v2_modules_screens.dart';
 
 class HomeDashboardShell extends StatefulWidget {
   final ApiSyncService api;
@@ -212,6 +213,19 @@ class HomeDashboardTab extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              Card(
+                color: const Color(0xFFEFF6FF),
+                child: ListTile(
+                  leading: const Icon(Icons.auto_awesome, color: Color(0xFF0B4F9C)),
+                  title: const Text('GovAssist 2.0 Citizen Services', style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('RAG Assistant, Benefits Estimator, OCR Scanner, Family, Opportunities & Privacy'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => V2HubScreen(api: api)),
+                  ),
+                ),
               ),
               const SizedBox(height: 10),
               Card(
@@ -739,6 +753,12 @@ class _NotificationsAndSettingsScreenState extends State<NotificationsAndSetting
             icon: const Icon(Icons.person),
             label: Text(AppLocalizations.t(lang, 'edit_profile')),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ProfileSetupScreen(api: widget.api))).then((_) => widget.onLanguageChanged()),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.apps),
+            label: const Text('GovAssist 2.0 Services (AI, OCR, Family, Privacy)'),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => V2HubScreen(api: widget.api))),
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(

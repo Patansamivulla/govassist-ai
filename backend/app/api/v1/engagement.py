@@ -160,3 +160,93 @@ def sync_user_state(
             for j in journeys
         ],
     }
+
+
+@router.post("/sync/reconcile")
+def conflict_aware_sync_reconcile(
+    payload: dict,
+    user: Annotated[UserAccount, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Conflict-aware offline-first synchronization endpoint preserving server-authoritative official statuses."""
+    applied: list[dict] = []
+    conflicts: list[dict] = []
+
+    for raw_sid in payload.get("saved_scheme_ids", []):
+        try:
+            sid = UUID(str(raw_sid))
+        except Exception:
+            continue
+        if db.query(Scheme).filter(Scheme.id == sid).first():
+            exists = db.query(SavedScheme).filter(SavedScheme.user_id == user.id, SavedScheme.scheme_id == sid).first()
+            if not exists:
+                db.add(SavedScheme(user_id=user.id, scheme_id=sid))
+                applied.append({"type": "SAVED_SCHEME", "scheme_id": str(sid)})
+
+    for upd in payload.get("journey_updates", []):
+        try:
+            sid = UUID(str(upd.get("scheme_id")))
+        except Exception:
+            continue
+        client_ts_raw = upd.get("client_updated_at")
+        try:
+            client_ts = datetime.fromisoformat(str(client_ts_raw).replace("Z", "+00:00")) if client_ts_raw else datetime.now(timezone.utc)
+        except Exception:
+            client_ts = datetime.now(timezone.utc)
+
+        journey = db.query(UserApplicationJourney).filter(
+            UserApplicationJourney.user_id == user.id,
+            UserApplicationJourney.scheme_id == sid,
+        ).first()
+        if journey is None:
+            if db.query(Scheme).filter(Scheme.id == sid).first():
+                journey = UserApplicationJourney(
+                    user_id=user.id,
+                    scheme_id=sid,
+                    status=str(upd.get("status") or "IN_PROGRESS"),
+                    status_source="USER_SELF_REPORTED",
+                )
+                db.add(journey)
+                applied.append({"type": "JOURNEY_CREATED", "scheme_id": str(sid)})
+            continue
+
+        server_ts = journey.updated_at
+        if server_ts.tzinfo is None:
+            server_ts = server_ts.replace(tzinfo=timezone.utc)
+        if client_ts.tzinfo is None:
+            client_ts = client_ts.replace(tzinfo=timezone.utc)
+
+        if journey.status_source == "OFFICIAL_API_SYNC":
+            conflicts.append({"scheme_id": str(sid), "reason": "OFFICIAL_API_SYNC_AUTHORITATIVE", "server_status": journey.status})
+        elif server_ts > client_ts and journey.status != upd.get("status"):
+            conflicts.append({"scheme_id": str(sid), "reason": "SERVER_NEWER_TIMESTAMP", "server_status": journey.status, "client_status": upd.get("status")})
+        else:
+            journey.status = str(upd.get("status") or journey.status)
+            applied.append({"type": "JOURNEY_UPDATED", "scheme_id": str(sid), "status": journey.status})
+
+    db.commit()
+    return {
+        "server_timestamp": datetime.now(timezone.utc),
+        "applied": applied,
+        "conflicts": conflicts,
+    }
+
+
+@router.get("/notifications/reminders")
+def notification_reminders(
+    user: Annotated[UserAccount, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    schemes = db.query(Scheme).filter(Scheme.verification_status == "VERIFIED", Scheme.application_deadline.isnot(None)).all()
+    return {
+        "reminders": [
+            {
+                "scheme_id": s.id,
+                "scheme_name": s.scheme_name,
+                "application_deadline": s.application_deadline,
+                "official_source_url": s.official_source_url,
+            }
+            for s in schemes
+        ],
+        "advisory": "Deadlines are shown only when verified from official government notifications; otherwise official confirmation is required.",
+    }

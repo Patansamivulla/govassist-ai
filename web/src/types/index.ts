@@ -241,3 +241,118 @@ export interface JourneySummary {
   notes?: string | null;
   updated_at: string;
 }
+
+export interface RagCitation {
+  scheme_id: string;
+  scheme_name: string;
+  jurisdiction_level: string;
+  official_source_url: string;
+  last_verified_date?: string | null;
+  excerpt: string;
+}
+
+export interface RagResponse {
+  answer: string;
+  citations: RagCitation[];
+  grounded_in_verified_data: boolean;
+  missing_information_fallback?: string | null;
+  matched_records: number;
+  mode: string;
+  tts_speech_text?: string | null;
+}
+
+export interface BenefitEstimateItem {
+  scheme_id: string;
+  scheme_name: string;
+  eligibility_status: EligibilityStatus;
+  estimated_annual_inr: number;
+  estimated_onetime_inr: number;
+  benefit_basis: string;
+  benefits_summary: string;
+  official_source_url: string;
+  last_verified_date?: string | null;
+}
+
+export interface BenefitEstimateResponse {
+  estimated_annual_direct_inr: number;
+  estimated_onetime_or_milestone_inr: number;
+  likely_eligible_count: number;
+  more_info_count: number;
+  advisory_disclaimer: string;
+  items: BenefitEstimateItem[];
+  family_member_estimates: Array<{
+    member_id: string;
+    member_label: string;
+    relationship: string;
+    likely_eligible_count: number;
+    estimated_annual_inr: number;
+  }>;
+}
+
+export interface ScannedDocument {
+  id: string;
+  doc_type: string;
+  file_name: string;
+  extracted_summary: Record<string, unknown>;
+  suggested_profile_updates: Record<string, unknown>;
+  redacted_preview: string;
+  pii_redacted_count: number;
+  consent_granted: boolean;
+  created_at: string;
+}
+
+export interface FamilyMember {
+  id: string;
+  member_label: string;
+  relationship: string;
+  age?: number | null;
+  gender?: string | null;
+  occupation?: string | null;
+  education_level?: string | null;
+  annual_income?: number | null;
+  has_disability: boolean;
+  is_student: boolean;
+  consent_confirmed: boolean;
+}
+
+export interface GrievanceTicket {
+  id: string;
+  category: string;
+  subject: string;
+  description: string;
+  scheme_id?: string | null;
+  status: string;
+  resolution_note?: string | null;
+  created_at: string;
+}
+
+export interface OpportunityItem {
+  id: string;
+  title: string;
+  opportunity_type: string;
+  provider: string;
+  state_ut_id?: string | null;
+  qualification_required: string;
+  benefits_or_stipend: string;
+  official_url: string;
+  last_verified_date?: string | null;
+}
+
+export interface PrivacyOverview {
+  user_email: string;
+  role: string;
+  consents: Array<{ consent_key: string; granted: boolean; updated_at: string }>;
+  sessions: Array<{
+    id: string;
+    device_label: string;
+    auth_method: string;
+    is_revoked: boolean;
+    last_active_at: string;
+  }>;
+  recent_audit_logs: Array<{
+    id: string;
+    event_type: string;
+    detail?: string | null;
+    created_at: string;
+  }>;
+}

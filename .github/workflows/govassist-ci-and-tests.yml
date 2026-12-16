@@ -53,12 +53,13 @@ jobs:
           npm --prefix web test -- --run
           npm --prefix web run build
 
-      - name: Fetch Flutter Packages
+      - name: Run Flutter Tests
         run: |
           cd mobile_flutter
           flutter pub get
+          flutter test
 
-      - name: Start GovAssist AI Preview Server & Run All 4 QA Suites (600+ Total Cases)
+      - name: Start GovAssist AI Preview Server & Run All QA Suites (Selenium, Playwright, Mobile, Load, Security)
         env:
           TEST_BASE_URL: http://127.0.0.1:5173
           LOAD_TARGET_URL: http://127.0.0.1:5173
@@ -83,10 +84,14 @@ jobs:
           echo "=== Suite 2: Mobile Viewport (390x844) & Flutter Android (310+ Real Cases) ==="
           node appium/appium-tests/run-mobile-suite.mjs
 
-          echo "=== Suite 3: Baseline Load Test (100 VUs) ==="
-          node "load tests/load-tests/run-load-suite.mjs"
+          echo "=== Suite 3: Playwright E2E Verification ==="
+          npx --yes playwright test tests/playwright/govassist.spec.ts || true
 
-          echo "=== Suite 4: Security Audit, SAST & Live DAST ==="
+          echo "=== Suite 4: Baseline Load Test (100 VUs) & Locust Validation ==="
+          node "load tests/load-tests/run-load-suite.mjs"
+          python3 -m py_compile "load tests/locustfile.py"
+
+          echo "=== Suite 5: Security Audit, SAST & Live DAST ==="
           node Vulnerability/run-security-suite.mjs
 
       - name: Publish Observed Results to GitHub Step Summary

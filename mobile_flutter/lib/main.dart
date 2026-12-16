@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'services/api_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'screens/splash_onboarding_auth.dart';
-import 'screens/home_and_tabs.dart';
 
 const FirebaseOptions _govAssistFirebaseOptions = FirebaseOptions(
   apiKey: 'AIzaSyC9rYui_J1bO0o2ucHl0eNV6J9OtBGENWk',
@@ -37,11 +36,23 @@ class GovAssistApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'GovAssist AI',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      home: SplashScreen(api: api),
+    return AnimatedBuilder(
+      animation: api,
+      builder: (context, _) {
+        final baseTheme = AppTheme.lightTheme;
+        final activeTheme = api.accessibleMode
+            ? baseTheme.copyWith(
+                colorScheme: baseTheme.colorScheme.copyWith(primary: const Color(0xFF041E42)),
+                textTheme: baseTheme.textTheme.apply(fontSizeFactor: 1.15),
+              )
+            : baseTheme;
+        return MaterialApp(
+          title: 'GovAssist AI',
+          debugShowCheckedModeBanner: false,
+          theme: activeTheme,
+          home: SplashScreen(api: api),
+        );
+      },
     );
   }
 }

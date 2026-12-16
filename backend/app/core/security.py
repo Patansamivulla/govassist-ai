@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 from typing import Annotated
+import uuid
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -10,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.user import UserAccount
+from app.models.v2_modules import PrivacyAuditLog, UserSession
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -36,10 +39,66 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
 
-def create_access_token(user_id: str, email: str, role: str) -> str:
+def hash_ip(raw_ip: str | None) -> str | None:
+    if not raw_ip:
+        return None
+    return hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()[:16]
+
+
+def log_privacy_event(
+    db: Session,
+    *,
+    user_id: uuid.UUID | None,
+    actor_email: str,
+    action: str,
+    resource_type: str,
+    resource_id: str | None = None,
+    details: dict | None = None,
+    ip_addr: str | None = None,
+) -> None:
+    db.add(
+        PrivacyAuditLog(
+            user_id=user_id,
+            actor_email=actor_email,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            ip_hash=hash_ip(ip_addr),
+            details=details or {},
+        )
+    )
+
+
+def create_access_token(
+    user_id: str,
+    email: str,
+    role: str,
+    jti: str | None = None,
+) -> str:
     expire = datetime.now(timezone.utc) + timedelta(hours=24)
-    payload = {"sub": user_id, "email": email, "role": role, "exp": expire}
+    token_jti = jti or str(uuid.uuid4())
+    payload = {"sub": user_id, "email": email, "role": role, "jti": token_jti, "exp": expire}
     return jwt.encode(payload, settings.jwt_fallback_secret, algorithm=ALGORITHM)
+
+
+def record_user_session(
+    db: Session,
+    user: UserAccount,
+    platform: str = "WEB",
+    device_label: str = "Web / Mobile Client",
+) -> str:
+    token_jti = str(uuid.uuid4())
+    db.add(
+        UserSession(
+            user_id=user.id,
+            device_label=device_label[:140],
+            platform=platform[:30],
+            token_jti=token_jti,
+            is_revoked=False,
+        )
+    )
+    db.flush()
+    return create_access_token(str(user.id), user.email, user.role, jti=token_jti)
 
 
 def decode_token(token: str) -> dict:
@@ -51,7 +110,9 @@ def decode_token(token: str) -> dict:
             return {
                 "firebase_uid": decoded.get("uid"),
                 "email": decoded.get("email"),
+                "email_verified": decoded.get("email_verified", False),
                 "name": decoded.get("name"),
+                "firebase_role": decoded.get("role"),
                 "provider": "firebase",
             }
         except Exception:
@@ -63,6 +124,7 @@ def decode_token(token: str) -> dict:
             "sub": payload.get("sub"),
             "email": payload.get("email"),
             "role": payload.get("role", "CITIZEN"),
+            "jti": payload.get("jti"),
             "provider": "local_jwt",
         }
     except JWTError as exc:
@@ -72,9 +134,21 @@ def decode_token(token: str) -> dict:
         ) from exc
 
 
+def _resolve_trusted_role(email: str, existing_role: str | None = None, firebase_claim_role: str | None = None) -> str:
+    """Server-side authoritative role resolution; never trusts frontend payload."""
+    if firebase_claim_role in {"ADMIN", "VERIFIER"}:
+        return str(firebase_claim_role)
+    if existing_role in {"ADMIN", "VERIFIER"}:
+        return existing_role
+    if email.strip().lower() == settings.admin_email.strip().lower():
+        return "ADMIN"
+    return "CITIZEN"
+
+
 def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: Annotated[Session, Depends(get_db)],
+    request: Request = None,  # type: ignore[assignment]
 ) -> UserAccount:
     if credentials is None:
         raise HTTPException(
@@ -88,13 +162,14 @@ def get_current_user(
     if claims.get("firebase_uid"):
         user = db.query(UserAccount).filter(UserAccount.firebase_uid == claims["firebase_uid"]).first()
         if user is None and claims.get("email"):
-            user = db.query(UserAccount).filter(UserAccount.email == claims["email"]).first()
+            clean_email = claims["email"].strip().lower()
+            user = db.query(UserAccount).filter(UserAccount.email == clean_email).first()
             if user is not None:
                 user.firebase_uid = claims["firebase_uid"]
                 db.commit()
         if user is None and claims.get("email"):
             clean_email = claims["email"].strip().lower()
-            assigned_role = "ADMIN" if clean_email == settings.admin_email.strip().lower() else "CITIZEN"
+            assigned_role = _resolve_trusted_role(clean_email, None, claims.get("firebase_role"))
             user = UserAccount(
                 firebase_uid=claims["firebase_uid"],
                 email=clean_email,
@@ -104,18 +179,29 @@ def get_current_user(
             db.add(user)
             db.commit()
             db.refresh(user)
+        elif user is not None:
+            trusted = _resolve_trusted_role(user.email, user.role, claims.get("firebase_role"))
+            if user.role != trusted:
+                user.role = trusted
+                db.commit()
     elif claims.get("sub"):
         user = db.query(UserAccount).filter(UserAccount.id == claims["sub"]).first()
-
-    if user is not None and user.email.strip().lower() == settings.admin_email.strip().lower() and user.role != "ADMIN":
-        user.role = "ADMIN"
-        db.commit()
+        if claims.get("jti"):
+            sess = db.query(UserSession).filter(UserSession.token_jti == claims["jti"]).first()
+            if sess is not None:
+                if sess.is_revoked:
+                    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked.")
+                sess.last_seen_at = datetime.now(timezone.utc)
+                db.commit()
 
     if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found or inactive.",
         )
+
+    if request is not None:
+        request.state.token_jti = claims.get("jti")
     return user
 
 
@@ -132,6 +218,7 @@ def get_optional_user(
 
 
 def require_admin(user: Annotated[UserAccount, Depends(get_current_user)]) -> UserAccount:
+    """Strictly enforces server-side ADMIN or VERIFIER RBAC; never trusts frontend email checks."""
     if user.role not in {"ADMIN", "VERIFIER"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

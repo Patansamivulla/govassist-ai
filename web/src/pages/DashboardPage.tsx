@@ -134,6 +134,20 @@ export const DashboardPage: React.FC = () => {
               <Button component={RouterLink} to="/schemes" variant="contained" startIcon={<Explore />} fullWidth>
                 {t("openExplorerBtn")}
               </Button>
+              <Stack spacing={1} sx={{ mt: 2 }}>
+                <Button component={RouterLink} to="/assistant" variant="outlined" fullWidth>
+                  AI Welfare & Voice Assistant (RAG)
+                </Button>
+                <Button component={RouterLink} to="/benefits" variant="outlined" fullWidth>
+                  Welfare Benefits Estimator
+                </Button>
+                <Button component={RouterLink} to="/documents" variant="outlined" fullWidth>
+                  Consent OCR Document Scanner
+                </Button>
+                <Button component={RouterLink} to="/privacy" variant="outlined" fullWidth>
+                  Security, Privacy & Assisted Mode
+                </Button>
+              </Stack>
             </CardContent>
           </Card>
         </Grid>

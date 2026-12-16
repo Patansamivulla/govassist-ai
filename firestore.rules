@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Verified admin custom claim or server-synced trusted admin email
+    function isTrustedAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        (request.auth.token.email == 'samivullasami02@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    // Reject accidental storage of Aadhaar numbers or bank credentials
+    function hasNoProhibitedPII(data) {
+      return !('aadhaar' in data) &&
+             !('aadhaar_number' in data) &&
+             !('bank_account' in data) &&
+             !('ifsc_code' in data);
+    }
+
+    // Citizen personal documents: strict owner-only read/write
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isTrustedAdmin();
+      allow create, update: if isOwner(userId) && hasNoProhibitedPII(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /{subcollection}/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && hasNoProhibitedPII(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Authoritative scheme catalog, jurisdictions, offices: authenticated read, admin-only write
+    match /schemes/{schemeId} {
+      allow read: if isSignedIn();
+      allow write: if isTrustedAdmin();
+    }
+
+    match /states_uts/{stateId} {
+      allow read: if isSignedIn();
+      allow write: if isTrustedAdmin();
+    }
+
+    match /offices/{officeId} {
+      allow read: if isSignedIn();
+      allow write: if isTrustedAdmin();
+    }
+
+    // Citizen grievances & feedback: owner creates; admin reviews
+    match /feedback/{itemId} {
+      allow create: if isSignedIn() && hasNoProhibitedPII(request.resource.data);
+      allow read, update, delete: if isTrustedAdmin();
+    }
+
+    // Immutable admin audit trail
+    match /audit_logs/{logId} {
+      allow read, create: if isTrustedAdmin();
+      allow update, delete: if false;
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
