@@ -301,3 +301,34 @@ def test_i18n_all_23_languages_notifications_explain_session_revoke_and_admin_tr
     citizen2 = _register_and_headers("delete_me_v2@example.org", "Delete Citizen")
     assert client.delete("/api/v1/privacy/delete-account", headers=citizen2).status_code == 200
     assert client.get("/api/v1/privacy/overview", headers=citizen2).status_code == 401
+
+
+def test_web_android_delta_sync_user_state_and_36_state_isolation():
+    states = client.get("/api/v1/jurisdictions/states-uts").json()
+    assert len(states) == 36
+    ap_state = next(s for s in states if s["code"] == "AP")
+
+    sync_ap = client.get(f"/api/v1/sync/catalog?state_ut_id={ap_state['id']}")
+    assert sync_ap.status_code == 200
+    ap_payload = sync_ap.json()
+    assert len(ap_payload["active_schemes"]) >= 1
+    assert all(
+        s["jurisdiction_level"] == "CENTRAL" or s["state_ut_id"] == ap_state["id"]
+        for s in ap_payload["active_schemes"]
+    )
+
+    headers = _register_and_headers("sync_qa@example.org", "Sync Citizen")
+    first_id = ap_payload["active_schemes"][0]["id"]
+    assert client.post(f"/api/v1/saved-schemes/{first_id}", headers=headers).status_code in (200, 201)
+    assert client.put(f"/api/v1/applications/{first_id}", headers=headers, json={"status": "SUBMITTED"}).status_code == 200
+
+    state_resp = client.get("/api/v1/sync/user-state", headers=headers)
+    assert state_resp.status_code == 200
+    s_data = state_resp.json()
+    assert first_id in [str(x) for x in s_data["saved_scheme_ids"]]
+    assert any(str(j["scheme_id"]) == first_id and j["status"] == "SUBMITTED" for j in s_data["journeys"])
+
+    # Citizen cannot call admin freshness, grievance resolution, or detailed analytics
+    assert client.post(f"/api/v1/admin/schemes/{first_id}/verify-freshness", headers=headers).status_code == 403
+    assert client.get("/api/v1/admin/analytics/detailed", headers=headers).status_code == 403
+    assert client.get("/api/v1/admin/users", headers=headers).status_code == 403
