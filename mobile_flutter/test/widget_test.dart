@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:govassist_ai_mobile/data/verified_catalog.dart';
 import 'package:govassist_ai_mobile/l10n/app_localizations.dart';
 import 'package:govassist_ai_mobile/services/api_sync_service.dart';
+import 'package:govassist_ai_mobile/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -152,7 +153,22 @@ void main() {
       expect(est.containsKey('estimated_annual_direct_inr'), true);
 
       await api.addFamilyMember({'member_label': 'Father', 'relationship': 'Parent', 'age': 62, 'consent_confirmed': true});
-      expect((await api.fetchFamilyMembers()).length, 1);
+      final famList = await api.fetchFamilyMembers();
+      expect(famList.length, 1);
+      final famRecs = await api.fetchFamilyMemberRecommendations('${famList.first['id']}');
+      expect(famRecs.isNotEmpty, true);
+
+      final appItem = await api.updateApplicationStatus('sch-pm-kisan', 'DOCUMENTS_READY');
+      expect(appItem['status'], 'DOCUMENTS_READY');
+      expect(api.pendingOfflineCount, greaterThanOrEqualTo(1));
+
+      await api.updatePrivacyConsent('OCR_SCAN', false);
+      final priv = await api.fetchPrivacyOverview();
+      expect((priv['consents'] as List).isNotEmpty, true);
+
+      await api.setAccessibleMode(true);
+      expect(api.accessibleMode, true);
+      expect(AppTheme.buildTheme(accessibleMode: true).scaffoldBackgroundColor, isNotNull);
 
       final exportData = await api.exportPrivacyData();
       expect((exportData['family_members'] as List).length, 1);

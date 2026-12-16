@@ -73,6 +73,11 @@ class HomeDashboardTab extends StatelessWidget {
         title: Text('GovAssist AI · ${api.userName ?? "Citizen"}'),
         actions: [
           IconButton(
+            tooltip: 'Accessible Assisted Mode',
+            icon: Icon(api.accessibleMode ? Icons.accessibility_new : Icons.accessibility),
+            onPressed: () => api.setAccessibleMode(!api.accessibleMode),
+          ),
+          IconButton(
             tooltip: AppLocalizations.t(lang, 'edit_profile'),
             icon: const Icon(Icons.person),
             onPressed: () => Navigator.of(context).push(
@@ -874,6 +879,53 @@ class _AdminMobileScreenState extends State<AdminMobileScreen> {
               padding: const EdgeInsets.only(top: 10),
               child: Card(color: Colors.blue.shade50, child: Padding(padding: const EdgeInsets.all(12), child: Text(_syncMsg))),
             ),
+          const SizedBox(height: 16),
+          FutureBuilder<Map<String, dynamic>?>(
+            future: widget.api.fetchAdminDetailedAnalytics(),
+            builder: (context, snap) {
+              final det = snap.data;
+              if (det == null) return const SizedBox.shrink();
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    '2.0 Telemetry · Family Profiles: ${det['family_profiles_count'] ?? 0} · OCR Scans: ${det['scanned_docs_count'] ?? 0} · Open Grievances: ${det['open_grievances'] ?? 0}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          FutureBuilder<List<Map<String, dynamic>>>(
+            future: widget.api.fetchAdminGrievances(),
+            builder: (context, snap) {
+              final list = snap.data ?? [];
+              if (list.isEmpty) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Pending Grievances (Backend)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  for (final g in list.take(10))
+                    Card(
+                      child: ListTile(
+                        title: Text('${g['subject']}'),
+                        subtitle: Text('${g['status']} · ${g['description']}'),
+                        trailing: g['status'] != 'RESOLVED'
+                            ? TextButton(
+                                onPressed: () async {
+                                  await widget.api.resolveAdminGrievance('${g['id']}');
+                                  if (mounted) setState(() {});
+                                },
+                                child: const Text('Resolve'),
+                              )
+                            : const Icon(Icons.check_circle, color: Colors.green),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
           const SizedBox(height: 16),
           const Text('Registered Accounts (Cloud Firestore)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
           ..._users.map((u) => Card(

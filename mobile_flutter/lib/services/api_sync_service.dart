@@ -32,8 +32,18 @@ class ApiSyncService extends ChangeNotifier {
   List<Map<String, dynamic>> _scannedDocs = [];
   List<Map<String, dynamic>> _familyMembers = [];
   List<Map<String, dynamic>> _grievances = [];
+  List<Map<String, dynamic>> _journeys = [];
+  Map<String, bool> _localConsents = {
+    'PROFILE_MATCHING': true,
+    'OCR_SCAN': true,
+    'FAMILY_SHARING': true,
+    'VOICE_ASSIST': true,
+    'OFFLINE_CACHE': true,
+    'NOTIFICATIONS': true,
+  };
 
   bool get isLoggedIn => _token != null && _token!.isNotEmpty;
+  bool get _canCallBackend => !_backendOffline && isLoggedIn && _token != 'local-mobile-session';
   int get pendingOfflineCount => _offlineQueue.length;
   String? get firebaseUid => Firebase.apps.isNotEmpty ? FirebaseAuth.instance.currentUser?.uid : null;
 
@@ -75,6 +85,11 @@ class ApiSyncService extends ChangeNotifier {
       _scannedDocs = List<Map<String, dynamic>>.from(jsonDecode(prefs.getString('ocr_docs') ?? '[]'));
       _familyMembers = List<Map<String, dynamic>>.from(jsonDecode(prefs.getString('family_members') ?? '[]'));
       _grievances = List<Map<String, dynamic>>.from(jsonDecode(prefs.getString('grievances') ?? '[]'));
+      _journeys = List<Map<String, dynamic>>.from(jsonDecode(prefs.getString('app_journeys') ?? '[]'));
+      final rawConsents = prefs.getString('privacy_consents');
+      if (rawConsents != null) {
+        _localConsents = Map<String, bool>.from(jsonDecode(rawConsents));
+      }
     } catch (_) {}
 
     final rawProf = prefs.getString('profile_${userEmail ?? "guest"}');
@@ -129,9 +144,11 @@ class ApiSyncService extends ChangeNotifier {
         if (_token != null) 'Authorization': 'Bearer $_token',
       };
 
-  Future<void> _persistSession(String token, String email, String name) async {
+  Future<void> _persistSession(String token, String email, String name, {String? serverRole}) async {
     final clean = email.trim().toLowerCase();
-    final role = clean == 'samivullasami02@gmail.com' ? 'ADMIN' : 'CITIZEN';
+    final role = (serverRole != null && serverRole.isNotEmpty)
+        ? serverRole.toUpperCase()
+        : (clean == 'samivullasami02@gmail.com' ? 'ADMIN' : 'CITIZEN');
     _token = token;
     userEmail = clean;
     userName = name.isNotEmpty ? name : clean.split('@').first;
@@ -224,10 +241,18 @@ class ApiSyncService extends ChangeNotifier {
             .timeout(const Duration(milliseconds: 900));
         if (resp.statusCode == 200) {
           final data = jsonDecode(resp.body);
-          await _persistSession(fbToken ?? data['access_token'], clean, data['full_name'] ?? fbName ?? '');
+          await _persistSession(
+            fbToken ?? data['access_token'],
+            clean,
+            data['full_name'] ?? fbName ?? '',
+            serverRole: data['role']?.toString(),
+          );
           unawaited(_syncUserDocToFirestore());
           await _hydrateFromFirestore().timeout(const Duration(seconds: 2), onTimeout: () {});
           return null;
+        }
+        if (resp.statusCode == 401 || resp.statusCode == 403) {
+          return 'Invalid credentials or inactive account.';
         }
       } catch (_) {
         _backendOffline = true;
@@ -271,9 +296,14 @@ class ApiSyncService extends ChangeNotifier {
               }),
             )
             .timeout(const Duration(milliseconds: 900));
-        if (resp.statusCode == 201) {
+        if (resp.statusCode == 201 || resp.statusCode == 200) {
           final data = jsonDecode(resp.body);
-          await _persistSession(fbToken ?? data['access_token'], clean, data['full_name'] ?? fullName.trim());
+          await _persistSession(
+            fbToken ?? data['access_token'],
+            clean,
+            data['full_name'] ?? fullName.trim(),
+            serverRole: data['role']?.toString(),
+          );
           unawaited(_syncUserDocToFirestore());
           return null;
         }
@@ -456,12 +486,45 @@ class ApiSyncService extends ChangeNotifier {
   }
 
   Future<List<dynamic>> fetchNotifications() async {
+    final results = <Map<String, dynamic>>[];
+    if (!_backendOffline) {
+      try {
+        final notifResp = await http.get(Uri.parse('$baseUrl/notifications'), headers: _headers).timeout(const Duration(seconds: 3));
+        if (notifResp.statusCode == 200) {
+          final rows = jsonDecode(notifResp.body) as List<dynamic>;
+          for (final r in rows) {
+            results.add({
+              'id': r['id']?.toString() ?? '',
+              'title': r['title']?.toString() ?? '',
+              'message': r['message']?.toString() ?? '',
+              'category': r['category']?.toString() ?? 'UPDATE',
+            });
+          }
+        }
+        final remResp = await http.get(Uri.parse('$baseUrl/notifications/reminders'), headers: _headers).timeout(const Duration(seconds: 3));
+        if (remResp.statusCode == 200) {
+          final remData = jsonDecode(remResp.body) as Map<String, dynamic>;
+          for (final r in (remData['reminders'] as List<dynamic>? ?? [])) {
+            results.add({
+              'id': 'rem-${r['scheme_id']}',
+              'title': 'Deadline Reminder: ${r['scheme_name']}',
+              'message': 'Deadline: ${r['application_deadline']} · Verified official notice',
+              'category': 'DEADLINE',
+            });
+          }
+        }
+        if (results.isNotEmpty) return results;
+      } catch (_) {}
+    }
+
     return [
       {
+        'id': 'notif-local-1',
         'title': AppLocalizations.t(language, 'notif_1_title'),
         'message': AppLocalizations.t(language, 'notif_1_msg'),
       },
       {
+        'id': 'notif-local-2',
         'title': AppLocalizations.t(language, 'notif_2_title'),
         'message': AppLocalizations.t(language, 'notif_2_msg'),
       },
@@ -545,18 +608,22 @@ class ApiSyncService extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> askWelfareRag(String question) async {
-    try {
-      final resp = await http
-          .post(
-            Uri.parse('$baseUrl/ai/rag-chat'),
-            headers: _headers,
-            body: jsonEncode({'question': question, 'lang': language, 'voice_mode': true}),
-          )
-          .timeout(const Duration(seconds: 4));
-      if (resp.statusCode == 200) {
-        return jsonDecode(resp.body) as Map<String, dynamic>;
+    if (_canCallBackend) {
+      try {
+        final resp = await http
+            .post(
+              Uri.parse('$baseUrl/ai/rag-chat'),
+              headers: _headers,
+              body: jsonEncode({'question': question, 'lang': language, 'voice_mode': true}),
+            )
+            .timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          return jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {
+        _backendOffline = true;
       }
-    } catch (_) {}
+    }
 
     final stateId = _cachedProfile['state_ut_id']?.toString();
     final terms = question.toLowerCase().split(RegExp(r'[^a-z0-9]+')).where((t) => t.length > 2).toList();
@@ -590,6 +657,17 @@ class ApiSyncService extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> computeBenefitsEstimate() async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/benefits/estimate'), headers: _headers).timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          return jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+
     final recs = await fetchRecommendations();
     int annual = 0;
     int onetime = 0;
@@ -630,15 +708,122 @@ class ApiSyncService extends ChangeNotifier {
     };
   }
 
+  Future<List<Map<String, dynamic>>> fetchApplications() async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/applications'), headers: _headers).timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          final list = List<Map<String, dynamic>>.from(data['items'] ?? []);
+          _journeys = list;
+          final prefs = await _getPrefs();
+          await prefs.setString('app_journeys', jsonEncode(_journeys));
+          return list;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    return List<Map<String, dynamic>>.from(_journeys);
+  }
+
+  Future<Map<String, dynamic>> updateApplicationStatus(String schemeId, String status, {String? notes}) async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http
+            .put(
+              Uri.parse('$baseUrl/applications/$schemeId'),
+              headers: _headers,
+              body: jsonEncode({'status': status, 'notes': notes}),
+            )
+            .timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          final item = jsonDecode(resp.body) as Map<String, dynamic>;
+          _journeys.removeWhere((j) => j['scheme_id']?.toString() == item['scheme_id']?.toString());
+          _journeys.insert(0, item);
+          final prefs = await _getPrefs();
+          await prefs.setString('app_journeys', jsonEncode(_journeys));
+          notifyListeners();
+          return item;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+
+    final schemeEntry = VerifiedCatalog.schemes.where((e) => e.scheme.id == schemeId).firstOrNull;
+    final offlineItem = {
+      'id': 'offline-$schemeId',
+      'scheme_id': schemeId,
+      'scheme_name': schemeEntry?.scheme.schemeName ?? schemeId,
+      'status': status,
+      'status_source': 'OFFLINE_QUEUED',
+      'notes': notes,
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+    _journeys.removeWhere((j) => j['scheme_id']?.toString() == schemeId);
+    _journeys.insert(0, offlineItem);
+    _offlineQueue.add({'kind': 'JOURNEY_UPDATE', 'scheme_id': schemeId, 'status': status, 'notes': notes, 'client_updated_at': DateTime.now().toIso8601String()});
+    final prefs = await _getPrefs();
+    await prefs.setString('app_journeys', jsonEncode(_journeys));
+    await prefs.setString('offline_queue', jsonEncode(_offlineQueue));
+    notifyListeners();
+    return offlineItem;
+  }
+
   Future<Map<String, dynamic>> scanDocumentOcr(String docType, String fileName, String rawText, bool consentGranted) async {
-    if (!consentGranted) throw Exception('Consent required.');
+    if (!consentGranted) throw Exception('Explicit citizen consent is required before scanning OCR text.');
     final res = sanitizeOcrText(rawText);
+    if (!_backendOffline) {
+      try {
+        final resp = await http
+            .post(
+              Uri.parse('$baseUrl/documents/ocr-scan'),
+              headers: _headers,
+              body: jsonEncode({
+                'doc_type': docType,
+                'file_name': fileName,
+                'raw_ocr_text': res.sanitized,
+                'consent_granted': true,
+              }),
+            )
+            .timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200 || resp.statusCode == 201) {
+          final parsed = jsonDecode(resp.body) as Map<String, dynamic>;
+          _scannedDocs.insert(0, parsed);
+          final prefs = await _getPrefs();
+          await prefs.setString('ocr_docs', jsonEncode(_scannedDocs));
+          notifyListeners();
+          return parsed;
+        }
+      } catch (_) {}
+    }
+
+    final suggestions = <String, dynamic>{};
+    final inc = RegExp(r'(?:income|rs\.?|inr)\s*[:=-]?\s*(\d[\d,]{3,8})', caseSensitive: false).firstMatch(res.sanitized);
+    if (inc != null) {
+      final parsedInc = int.tryParse((inc.group(1) ?? '').replaceAll(',', ''));
+      if (parsedInc != null) suggestions['annual_income'] = parsedInc;
+    }
+    final lower = res.sanitized.toLowerCase();
+    for (final cat in ['SC', 'ST', 'OBC', 'EWS']) {
+      if (RegExp('\\b$cat\\b', caseSensitive: false).hasMatch(res.sanitized)) {
+        suggestions['social_category'] = cat;
+        break;
+      }
+    }
+    if (lower.contains('bpl') || lower.contains('antyodaya')) suggestions['is_bpl'] = true;
+    if (lower.contains('bonafide') || lower.contains('student')) suggestions['is_student'] = true;
+    if (lower.contains('udid') || lower.contains('disability')) suggestions['has_disability'] = true;
+    if (lower.contains('pattadar') || lower.contains('land')) suggestions['is_farmer'] = true;
+
     final doc = {
       'id': 'ocr-${DateTime.now().millisecondsSinceEpoch}',
       'doc_type': docType,
       'file_name': fileName,
       'redacted_preview': res.sanitized.length > 350 ? res.sanitized.substring(0, 350) : res.sanitized,
       'pii_redacted_count': res.redactedCount,
+      'suggested_profile_updates': suggestions,
       'created_at': DateTime.now().toIso8601String(),
     };
     _scannedDocs.insert(0, doc);
@@ -648,17 +833,60 @@ class ApiSyncService extends ChangeNotifier {
     return doc;
   }
 
-  Future<List<Map<String, dynamic>>> fetchScannedDocuments() async => List.from(_scannedDocs);
+  Future<List<Map<String, dynamic>>> fetchScannedDocuments() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/documents'), headers: _headers).timeout(const Duration(seconds: 3));
+        if (resp.statusCode == 200) {
+          _scannedDocs = List<Map<String, dynamic>>.from(jsonDecode(resp.body) as List<dynamic>);
+          return _scannedDocs;
+        }
+      } catch (_) {}
+    }
+    return List.from(_scannedDocs);
+  }
 
   Future<void> deleteScannedDocument(String id) async {
-    _scannedDocs.removeWhere((d) => d['id'] == id);
+    if (!_backendOffline) {
+      try {
+        await http.delete(Uri.parse('$baseUrl/documents/$id'), headers: _headers).timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
+    _scannedDocs.removeWhere((d) => d['id']?.toString() == id);
     final prefs = await _getPrefs();
     await prefs.setString('ocr_docs', jsonEncode(_scannedDocs));
   }
 
-  Future<List<Map<String, dynamic>>> fetchFamilyMembers() async => List.from(_familyMembers);
+  Future<List<Map<String, dynamic>>> fetchFamilyMembers() async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/family'), headers: _headers).timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          _familyMembers = List<Map<String, dynamic>>.from(jsonDecode(resp.body) as List<dynamic>);
+          return _familyMembers;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    return List.from(_familyMembers);
+  }
 
   Future<void> addFamilyMember(Map<String, dynamic> member) async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http
+            .post(Uri.parse('$baseUrl/family'), headers: _headers, body: jsonEncode(member))
+            .timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200 || resp.statusCode == 201) {
+          _familyMembers.add(jsonDecode(resp.body) as Map<String, dynamic>);
+          notifyListeners();
+          return;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
     _familyMembers.add({'id': 'fam-${DateTime.now().millisecondsSinceEpoch}', ...member});
     final prefs = await _getPrefs();
     await prefs.setString('family_members', jsonEncode(_familyMembers));
@@ -666,47 +894,136 @@ class ApiSyncService extends ChangeNotifier {
   }
 
   Future<void> deleteFamilyMember(String id) async {
-    _familyMembers.removeWhere((m) => m['id'] == id);
+    if (_canCallBackend) {
+      try {
+        await http.delete(Uri.parse('$baseUrl/family/$id'), headers: _headers).timeout(const Duration(milliseconds: 900));
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    _familyMembers.removeWhere((m) => m['id']?.toString() == id);
     final prefs = await _getPrefs();
     await prefs.setString('family_members', jsonEncode(_familyMembers));
   }
 
-  Future<List<Map<String, dynamic>>> fetchOpportunities() async => [
-        {
-          'title': 'National Scholarship Portal (NSP)',
-          'provider': 'Ministry of Education / MeitY',
-          'benefits_or_stipend': 'Central & State Pre/Post-Matric Scholarships',
-          'official_url': 'https://scholarships.gov.in/',
-        },
-        {
-          'title': 'National Apprenticeship Training Scheme (NATS 2.0)',
-          'provider': 'Ministry of Education',
-          'benefits_or_stipend': 'Rs 8,000 - Rs 9,000/month stipend',
-          'official_url': 'https://nats.education.gov.in/',
-        },
-        {
-          'title': 'Skill India Digital Hub & PMKVY 4.0',
-          'provider': 'MSDE',
-          'benefits_or_stipend': 'Free NSQF Skill Certification',
-          'official_url': 'https://www.skillindiadigital.gov.in/',
-        },
-        {
-          'title': 'National Career Service (NCS)',
-          'provider': 'Ministry of Labour & Employment',
-          'benefits_or_stipend': 'Verified job matching & career counselling',
-          'official_url': 'https://www.ncs.gov.in/',
-        },
-      ];
+  Future<List<Map<String, dynamic>>> fetchFamilyMemberRecommendations(String memberId) async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http
+            .get(Uri.parse('$baseUrl/family/$memberId/recommendations'), headers: _headers)
+            .timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          return List<Map<String, dynamic>>.from(data['recommendations'] ?? []);
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    final m = _familyMembers.where((x) => x['id']?.toString() == memberId).firstOrNull;
+    if (m == null) return [];
+    final baseProf = await fetchProfile();
+    final merged = Map<String, dynamic>.from(baseProf)
+      ..['age'] = m['age'] ?? baseProf['age']
+      ..['gender'] = m['gender'] ?? baseProf['gender']
+      ..['occupation'] = m['occupation'] ?? baseProf['occupation']
+      ..['is_student'] = m['is_student'] ?? baseProf['is_student']
+      ..['has_disability'] = m['has_disability'] ?? baseProf['has_disability'];
+    final eval = VerifiedCatalog.evaluateRecommendations(
+      merged,
+      AppLocalizations.t(language, 'likely_eligible'),
+      AppLocalizations.t(language, 'more_info'),
+      AppLocalizations.t(language, 'not_eligible'),
+      lang: language,
+    );
+    final recs = eval['recommendations'] as List<RecommendationModel>;
+    return recs
+        .where((r) => r.eligibilityStatus != 'NOT_ELIGIBLE')
+        .map((r) => {
+              'scheme_id': r.scheme.id,
+              'scheme_name': r.scheme.schemeName,
+              'eligibility_status': r.eligibilityStatus,
+              'match_score': r.matchScore,
+            })
+        .take(8)
+        .toList();
+  }
 
-  Future<List<Map<String, dynamic>>> fetchGrievances() async => List.from(_grievances);
+  Future<List<Map<String, dynamic>>> fetchOpportunities() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/opportunities'), headers: _headers).timeout(const Duration(seconds: 3));
+        if (resp.statusCode == 200) {
+          final data = jsonDecode(resp.body) as Map<String, dynamic>;
+          return List<Map<String, dynamic>>.from(data['items'] ?? []);
+        }
+      } catch (_) {}
+    }
+    return [
+      {
+        'title': 'National Scholarship Portal (NSP)',
+        'provider_name': 'Ministry of Education / MeitY',
+        'stipend_or_grant': 'Central & State Pre/Post-Matric Scholarships',
+        'official_portal_url': 'https://scholarships.gov.in/',
+      },
+      {
+        'title': 'National Apprenticeship Training Scheme (NATS 2.0)',
+        'provider_name': 'Ministry of Education',
+        'stipend_or_grant': 'Rs 8,000 - Rs 9,000/month stipend',
+        'official_portal_url': 'https://nats.education.gov.in/',
+      },
+      {
+        'title': 'Skill India Digital Hub & PMKVY 4.0',
+        'provider_name': 'MSDE',
+        'stipend_or_grant': 'Free NSQF Skill Certification',
+        'official_portal_url': 'https://www.skillindiadigital.gov.in/',
+      },
+      {
+        'title': 'National Career Service (NCS)',
+        'provider_name': 'Ministry of Labour & Employment',
+        'stipend_or_grant': 'Verified job matching & career counselling',
+        'official_portal_url': 'https://www.ncs.gov.in/',
+      },
+    ];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchGrievances() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/grievances'), headers: _headers).timeout(const Duration(seconds: 3));
+        if (resp.statusCode == 200) {
+          _grievances = List<Map<String, dynamic>>.from(jsonDecode(resp.body) as List<dynamic>);
+          return _grievances;
+        }
+      } catch (_) {}
+    }
+    return List.from(_grievances);
+  }
 
   Future<void> submitGrievance(String category, String subject, String description) async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http
+            .post(
+              Uri.parse('$baseUrl/grievances'),
+              headers: _headers,
+              body: jsonEncode({'category': category, 'subject': subject, 'description': description}),
+            )
+            .timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200 || resp.statusCode == 201) {
+          _grievances.insert(0, jsonDecode(resp.body) as Map<String, dynamic>);
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
+    }
+
     final ticket = {
       'id': 'grv-${DateTime.now().millisecondsSinceEpoch}',
       'category': category,
       'subject': subject,
       'description': description,
-      'status': 'OPEN',
+      'status': 'SUBMITTED',
       'created_at': DateTime.now().toIso8601String(),
     };
     _grievances.insert(0, ticket);
@@ -717,45 +1034,154 @@ class ApiSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<int> flushOfflineQueue() async {
+  Future<Map<String, dynamic>> fetchPrivacyOverview() async {
+    if (_canCallBackend) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/privacy/overview'), headers: _headers).timeout(const Duration(milliseconds: 900));
+        if (resp.statusCode == 200) {
+          return jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    return {
+      'consents': _localConsents.entries.map((e) => {'consent_type': e.key, 'granted': e.value}).toList(),
+      'sessions': [],
+      'audit_logs': [],
+    };
+  }
+
+  Future<void> updatePrivacyConsent(String consentType, bool granted) async {
+    _localConsents[consentType] = granted;
+    final prefs = await _getPrefs();
+    await prefs.setString('privacy_consents', jsonEncode(_localConsents));
+    if (_canCallBackend) {
+      try {
+        await http
+            .put(
+              Uri.parse('$baseUrl/privacy/consents'),
+              headers: _headers,
+              body: jsonEncode({'consent_type': consentType, 'granted': granted}),
+            )
+            .timeout(const Duration(milliseconds: 900));
+      } catch (_) {
+        _backendOffline = true;
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<Map<String, int>> flushOfflineQueue() async {
     final count = _offlineQueue.length;
-    if (count == 0) return 0;
+    final journeyUpdates = _offlineQueue
+        .where((q) => q['kind'] == 'JOURNEY_UPDATE')
+        .map((q) => {
+              'scheme_id': q['scheme_id'],
+              'status': q['status'],
+              'notes': q['notes'],
+              'client_updated_at': q['client_updated_at'],
+            })
+        .toList();
     try {
       final resp = await http
           .post(
             Uri.parse('$baseUrl/sync/reconcile'),
             headers: _headers,
-            body: jsonEncode({'saved_scheme_ids': _cachedSavedIds, 'journey_updates': []}),
+            body: jsonEncode({'saved_scheme_ids': _cachedSavedIds, 'journey_updates': journeyUpdates}),
           )
           .timeout(const Duration(seconds: 4));
       if (resp.statusCode == 200) {
+        _backendOffline = false;
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final conflicts = (data['conflicts'] as List<dynamic>? ?? []).length;
         _offlineQueue.clear();
         final prefs = await _getPrefs();
         await prefs.setString('offline_queue', '[]');
         notifyListeners();
-        return count;
+        return {'flushed': count, 'conflicts': conflicts};
       }
     } catch (_) {}
-    return 0;
+    return {'flushed': 0, 'conflicts': 0};
   }
 
-  Future<Map<String, dynamic>> exportPrivacyData() async => {
-        'exported_at': DateTime.now().toIso8601String(),
-        'email': userEmail,
-        'role': userRole,
-        'profile': _cachedProfile,
-        'family_members': _familyMembers,
-        'scanned_documents': _scannedDocs,
-        'grievances': _grievances,
-      };
+  Future<Map<String, dynamic>> exportPrivacyData() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/privacy/export'), headers: _headers).timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          return jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {}
+    }
+    return {
+      'exported_at': DateTime.now().toIso8601String(),
+      'email': userEmail,
+      'role': userRole,
+      'profile': _cachedProfile,
+      'family_members': _familyMembers,
+      'scanned_documents': _scannedDocs,
+      'journeys': _journeys,
+      'grievances': _grievances,
+    };
+  }
 
   Future<void> deleteMyAccount() async {
+    if (!_backendOffline) {
+      try {
+        await http.delete(Uri.parse('$baseUrl/privacy/delete-account'), headers: _headers).timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
+    try {
+      if (Firebase.apps.isNotEmpty) {
+        await FirebaseAuth.instance.currentUser?.delete();
+      }
+    } catch (_) {}
     _scannedDocs.clear();
     _familyMembers.clear();
     _grievances.clear();
+    _journeys.clear();
     _offlineQueue.clear();
     final prefs = await _getPrefs();
     await prefs.clear();
     await logout();
+  }
+
+  Future<Map<String, dynamic>?> fetchAdminDetailedAnalytics() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/admin/analytics/detailed'), headers: _headers).timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          return jsonDecode(resp.body) as Map<String, dynamic>;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchAdminGrievances() async {
+    if (!_backendOffline) {
+      try {
+        final resp = await http.get(Uri.parse('$baseUrl/grievances/admin/all'), headers: _headers).timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          return List<Map<String, dynamic>>.from(jsonDecode(resp.body) as List<dynamic>);
+        }
+      } catch (_) {}
+    }
+    return [];
+  }
+
+  Future<void> resolveAdminGrievance(String ticketId) async {
+    if (!_backendOffline) {
+      try {
+        await http
+            .patch(
+              Uri.parse('$baseUrl/grievances/admin/$ticketId'),
+              headers: _headers,
+              body: jsonEncode({'status': 'RESOLVED', 'admin_notes': 'Verified via Admin Mobile Console.'}),
+            )
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
   }
 }

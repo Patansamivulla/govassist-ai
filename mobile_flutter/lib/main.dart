@@ -39,17 +39,10 @@ class GovAssistApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: api,
       builder: (context, _) {
-        final baseTheme = AppTheme.lightTheme;
-        final activeTheme = api.accessibleMode
-            ? baseTheme.copyWith(
-                colorScheme: baseTheme.colorScheme.copyWith(primary: const Color(0xFF041E42)),
-                textTheme: baseTheme.textTheme.apply(fontSizeFactor: 1.15),
-              )
-            : baseTheme;
         return MaterialApp(
           title: 'GovAssist AI',
           debugShowCheckedModeBanner: false,
-          theme: activeTheme,
+          theme: AppTheme.buildTheme(accessibleMode: api.accessibleMode),
           home: SplashScreen(api: api),
         );
       },
