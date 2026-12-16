@@ -1,0 +1,127 @@
+name: GovAssist AI — 300+ Test Cases, Mobile, Load & Security CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govassist-full-qa-pipeline:
+    name: Web + Backend + Flutter + 300+ Selenium/Mobile E2E + Load + Security
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Setup Chrome & ChromeDriver
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Install Backend Dependencies & Run Pytest
+        run: |
+          cd backend
+          pip install -r requirements.txt
+          pytest -v
+
+      - name: Install Web & QA Dependencies
+        run: |
+          npm install
+          npm --prefix web ci
+
+      - name: Run Web Unit Tests (Vitest) & Production Build
+        run: |
+          npm --prefix web test -- --run
+          npm --prefix web run build
+
+      - name: Fetch Flutter Packages
+        run: |
+          cd mobile_flutter
+          flutter pub get
+
+      - name: Start GovAssist AI Preview Server & Run All 4 QA Suites (600+ Total Cases)
+        env:
+          TEST_BASE_URL: http://127.0.0.1:5173
+          LOAD_TARGET_URL: http://127.0.0.1:5173
+          LOAD_VUS: 100
+          LOAD_DURATION_SEC: 30
+        run: |
+          npm --prefix web run preview -- --port 5173 --host 127.0.0.1 > preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -sSf http://127.0.0.1:5173 > /dev/null; then
+              echo "Preview server is up."
+              break
+            fi
+            sleep 1
+          done
+
+          echo "=== Suite 1: Selenium Web E2E (310+ Real Cases) ==="
+          node selenium/run-selenium-suite.mjs
+
+          echo "=== Suite 2: Mobile Viewport (390x844) & Flutter Android (310+ Real Cases) ==="
+          node appium/appium-tests/run-mobile-suite.mjs
+
+          echo "=== Suite 3: Baseline Load Test (100 VUs) ==="
+          node "load tests/load-tests/run-load-suite.mjs"
+
+          echo "=== Suite 4: Security Audit, SAST & Live DAST ==="
+          node Vulnerability/run-security-suite.mjs
+
+      - name: Publish Observed Results to GitHub Step Summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const read = (p) => fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null;
+            const sel = read("selenium/results.json");
+            const mob = read("appium/appium-tests/results.json");
+            const load = read("load tests/results.json");
+            const sec = read("Vulnerability/results.json");
+            const lines = [
+              "# GovAssist AI — Automated Test & Security Pipeline Summary",
+              "",
+              "| Suite | Total Executed | Passed | Failed | Key Metric |",
+              "|---|---:|---:|---:|---|",
+              sel ? `| **Selenium Web E2E** | ${sel.total} | ${sel.passed} | ${sel.failed} | ${(sel.durationMs/1000).toFixed(1)}s |` : "| Selenium Web E2E | - | - | - | Not run |",
+              mob ? `| **Mobile (390x844 + Flutter)** | ${mob.total} | ${mob.passed} | ${mob.failed} | ${(mob.durationMs/1000).toFixed(1)}s |` : "| Mobile Suite | - | - | - | Not run |",
+              load ? `| **Load Test (${load.vus} VUs)** | ${load.totalRequests} reqs | ${load.successfulRequests} | ${load.failedRequests} | ${load.rps} RPS (p95: ${load.latency.p95} ms) |` : "| Load Test | - | - | - | Not run |",
+              sec ? `| **Security (SAST + DAST)** | ${sec.findings.length} checks | ${sec.findings.filter(f=>f.status==="PASS").length} | ${sec.criticalCount} critical | ${sec.filesScanned} files, ${sec.endpointsCataloged} routes |` : "| Security | - | - | - | Not run |",
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload Real Excel & Markdown Test Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: govassist-qa-and-security-reports
+          path: |
+            selenium/selenium-test-report.xlsx
+            appium/appium-tests/appium-test-report.xlsx
+            load tests/load-tests/load-test-report.xlsx
+            Vulnerability/Vulnerability Test Results/findings.xlsx
+            Vulnerability/Vulnerability Test Results/endpoint-inventory.xlsx
+            Vulnerability/Vulnerability Test Results/security-review.md
+          retention-days: 30

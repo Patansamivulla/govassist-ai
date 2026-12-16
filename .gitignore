@@ -24,3 +24,5 @@ mobile_flutter/android/local.properties
 mobile_flutter/android/app/debug/
 mobile_flutter/android/app/profile/
 mobile_flutter/android/app/release/
+**/results.json
+preview.log

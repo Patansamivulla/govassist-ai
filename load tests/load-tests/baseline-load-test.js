@@ -1,20 +1,15 @@
 /**
- * BriVox Baseline Load Testing Suite
- * File: load-tests/baseline-load-test.js
- * 
- * Simulates 100 concurrent Virtual Users (VUs) running continuously for 1 minute (60 seconds).
- * Measures Requests Per Second (RPS), Response Latency (Min, Max, Average, p95, p99),
- * and status code distribution.
+ * GovAssist AI Baseline Load Testing Suite
+ * File: load tests/load-tests/baseline-load-test.js
  */
 
 import http from 'http';
 import https from 'https';
 
-// Load Test Configuration
 const TARGET_URL = process.env.LOAD_TARGET_URL || 'http://localhost:5173';
 const CONCURRENT_VUS = parseInt(process.env.LOAD_VUS || '100', 10);
-const DURATION_SECONDS = parseInt(process.env.LOAD_DURATION_SEC || '60', 10);
-const TARGET_ENDPOINTS = ['/', '/index.html', '/src/styles.css', '/api/run'];
+const DURATION_SECONDS = parseInt(process.env.LOAD_DURATION_SEC || '30', 10);
+const TARGET_ENDPOINTS = ['/', '/login', '/register', '/schemes', '/recommendations', '/index.html'];
 
 export async function runBaselineLoadTest({
   url = TARGET_URL,
@@ -23,7 +18,7 @@ export async function runBaselineLoadTest({
   endpoints = TARGET_ENDPOINTS,
 } = {}) {
   console.log(`\n==================================================`);
-  console.log(`⚡ BriVox Baseline Load Testing`);
+  console.log(`⚡ GovAssist AI Baseline Load Testing`);
   console.log(`Target: ${url}`);
   console.log(`Virtual Users: ${vus} concurrent workers`);
   console.log(`Duration: ${durationSec} seconds continuous`);

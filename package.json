@@ -1,9 +1,18 @@
 {
   "name": "govassist-ai-workspace",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "npm --prefix web run dev",
     "build": "npm --prefix web run build",
-    "test": "npm --prefix web test"
+    "test": "npm --prefix web test",
+    "test:selenium": "node selenium/run-selenium-suite.mjs",
+    "test:mobile": "node appium/appium-tests/run-mobile-suite.mjs",
+    "test:load": "node \"load tests/load-tests/run-load-suite.mjs\"",
+    "test:security": "node Vulnerability/run-security-suite.mjs"
+  },
+  "devDependencies": {
+    "exceljs": "^4.4.0",
+    "selenium-webdriver": "^4.28.1"
   }
 }

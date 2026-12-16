@@ -48,7 +48,15 @@ export const ProfilePage: React.FC = () => {
   useEffect(() => {
     govApi.getStatesUTs().then(setStates);
     govApi.getProfile().then((p) => {
-      setProfile({ ...p, preferred_language: language });
+      setProfile((prev) => ({
+        ...p,
+        state_ut_id: prev.state_ut_id || p.state_ut_id,
+        district_id: prev.district_id || p.district_id,
+        residence_type: prev.residence_type && prev.state_ut_id ? prev.residence_type : p.residence_type || "RURAL",
+        gender: prev.gender && prev.state_ut_id ? prev.gender : p.gender || "MALE",
+        social_category: prev.social_category && prev.state_ut_id ? prev.social_category : p.social_category || "GENERAL",
+        preferred_language: language,
+      }));
       if (p.state_ut_id) govApi.getDistricts(p.state_ut_id).then(setDistricts);
     });
   }, []);
