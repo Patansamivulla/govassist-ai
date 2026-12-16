@@ -5,6 +5,7 @@ import {
   Card,
   CardContent,
   Chip,
+  CircularProgress,
   FormControlLabel,
   Stack,
   Switch,
@@ -21,54 +22,87 @@ export const PrivacyCentrePage: React.FC = () => {
   const { accessibleMode, setAccessibleMode } = useLanguage();
   const [overview, setOverview] = useState<PrivacyOverview | null>(null);
   const [pendingSync, setPendingSync] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState("");
+  const [error, setError] = useState("");
 
   const loadData = async () => {
-    const data = await govApi.getPrivacyOverview();
-    setOverview(data);
-    setPendingSync(govApi.getPendingOfflineCount());
+    setLoading(true);
+    try {
+      const data = await govApi.getPrivacyOverview();
+      setOverview(data);
+      setPendingSync(govApi.getPendingOfflineCount());
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load Privacy & Security Centre from backend API.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     loadData();
   }, []);
 
-  const toggleConsent = async (key: string, granted: boolean) => {
-    const next: Record<string, boolean> = {};
-    overview?.consents.forEach((c) => {
-      next[c.consent_key] = c.consent_key === key ? granted : c.granted;
-    });
-    await govApi.updatePrivacyConsents(next);
-    setStatusMsg(`Updated consent preference for ${key}.`);
-    loadData();
+  const toggleConsent = async (consentType: string, granted: boolean) => {
+    setError("");
+    try {
+      await govApi.updatePrivacyConsents(consentType, granted);
+      setStatusMsg(`Updated consent preference for ${consentType}.`);
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update consent record.");
+    }
   };
 
   const handleExport = async () => {
-    const payload = await govApi.exportPrivacyData();
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `govassist-privacy-export-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setStatusMsg("Downloaded personal JSON data export.");
+    setError("");
+    try {
+      const payload = await govApi.exportPrivacyData();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `govassist-privacy-export-${Date.now()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusMsg("Downloaded live server-exported JSON privacy archive.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to export personal data.");
+    }
   };
 
   const handleSyncNow = async () => {
+    setError("");
     try {
       const res = await govApi.syncOfflineChanges();
       setStatusMsg(`Synchronized ${res.flushed} offline updates (${res.conflicts} conflicts resolved).`);
       loadData();
-    } catch {
-      setStatusMsg("Backend unavailable right now; offline updates remain safely queued locally.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sync failed; offline mutations remain queued locally.");
+    }
+  };
+
+  const handleRevoke = async (sessionId: string) => {
+    setError("");
+    try {
+      await govApi.revokeSession(sessionId);
+      setStatusMsg("Session revoked on server.");
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to revoke session.");
     }
   };
 
   const handleDeleteAccount = async () => {
     if (!window.confirm("Are you sure you want to permanently erase your account, profile, and consent logs?")) return;
-    await govApi.deleteMyAccount();
-    logout();
+    setError("");
+    try {
+      await govApi.deleteMyAccount();
+      logout();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Account deletion rejected by server.");
+    }
   };
 
   return (
@@ -77,12 +111,13 @@ export const PrivacyCentrePage: React.FC = () => {
         <div>
           <Typography variant="h4">Security, Privacy & Assisted Accessibility Centre</Typography>
           <Typography variant="body2" color="text.secondary">
-            Control consents, active sessions, offline conflict-aware sync, JSON data portability, and account deletion.
+            Manage DPDP consents, active server sessions, offline conflict-aware sync, JSON export, and permanent deletion.
           </Typography>
         </div>
         <Chip icon={<Security />} color="success" label="Zero Aadhaar & Bank Storage" />
       </Stack>
 
+      {error && <Alert severity="error">{error}</Alert>}
       {statusMsg && <Alert severity="info">{statusMsg}</Alert>}
 
       <Card>
@@ -105,74 +140,87 @@ export const PrivacyCentrePage: React.FC = () => {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent>
-          <Typography variant="h6" mb={1}>
-            Privacy Consent Controls
-          </Typography>
-          <Stack spacing={1}>
-            {(overview?.consents || []).map((c) => (
-              <FormControlLabel
-                key={c.consent_key}
-                control={<Switch checked={c.granted} onChange={(e) => toggleConsent(c.consent_key, e.target.checked)} />}
-                label={`${c.consent_key.replace(/_/g, " ")} (Updated ${new Date(c.updated_at).toLocaleDateString()})`}
-              />
-            ))}
-          </Stack>
-        </CardContent>
-      </Card>
+      {loading ? (
+        <CircularProgress />
+      ) : (
+        overview && (
+          <>
+            <Card>
+              <CardContent>
+                <Typography variant="h6" mb={1}>
+                  Privacy Consent Controls ({overview.account.email} · {overview.account.role})
+                </Typography>
+                <Stack spacing={1}>
+                  {overview.consents.map((c) => (
+                    <FormControlLabel
+                      key={c.consent_type}
+                      control={
+                        <Switch checked={c.granted} onChange={(e) => toggleConsent(c.consent_type, e.target.checked)} />
+                      }
+                      label={`${c.consent_type.replace(/_/g, " ")} — ${c.purpose || ""}`}
+                    />
+                  ))}
+                </Stack>
+              </CardContent>
+            </Card>
 
-      <Card>
-        <CardContent>
-          <Typography variant="h6" mb={1.5}>
-            Active Sessions
-          </Typography>
-          <Stack spacing={1}>
-            {(overview?.sessions || []).map((s) => (
-              <Stack key={s.id} direction="row" justifyContent="space-between" alignItems="center" sx={{ p: 1.5, border: "1px solid #E2E8F0", borderRadius: 2 }}>
-                <div>
-                  <Typography variant="subtitle2">{s.device_label}</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {s.auth_method} · Last Active: {new Date(s.last_active_at).toLocaleString()}
-                  </Typography>
-                </div>
-                <Button
-                  size="small"
-                  color="error"
-                  disabled={s.is_revoked}
-                  onClick={() => govApi.revokeSession(s.id).then(loadData)}
-                >
-                  {s.is_revoked ? "Revoked" : "Revoke"}
-                </Button>
-              </Stack>
-            ))}
-          </Stack>
-        </CardContent>
-      </Card>
+            <Card>
+              <CardContent>
+                <Typography variant="h6" mb={1.5}>
+                  Active Authentication Sessions ({overview.sessions.length})
+                </Typography>
+                <Stack spacing={1}>
+                  {overview.sessions.map((s) => (
+                    <Stack
+                      key={s.id}
+                      direction="row"
+                      justifyContent="space-between"
+                      alignItems="center"
+                      sx={{ p: 1.5, border: "1px solid #E2E8F0", borderRadius: 2 }}
+                    >
+                      <div>
+                        <Typography variant="subtitle2">
+                          {s.device_label} {s.is_current ? "(Current)" : ""}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {s.platform} · Last Active: {new Date(s.last_seen_at).toLocaleString()}
+                        </Typography>
+                      </div>
+                      <Button size="small" color="error" disabled={s.is_revoked} onClick={() => handleRevoke(s.id)}>
+                        {s.is_revoked ? "Revoked" : "Revoke"}
+                      </Button>
+                    </Stack>
+                  ))}
+                </Stack>
+              </CardContent>
+            </Card>
 
-      <Card>
-        <CardContent>
-          <Typography variant="h6" mb={1.5}>
-            Recent Privacy Audit Log
-          </Typography>
-          <Stack spacing={1}>
-            {(overview?.recent_audit_logs || []).map((log) => (
-              <Typography key={log.id} variant="body2" color="text.secondary">
-                • <strong>{log.event_type}</strong> — {log.detail || "Verified security event"} ({new Date(log.created_at).toLocaleString()})
-              </Typography>
-            ))}
-          </Stack>
-        </CardContent>
-      </Card>
+            <Card>
+              <CardContent>
+                <Typography variant="h6" mb={1.5}>
+                  Privacy & Access Audit Log ({overview.audit_logs.length})
+                </Typography>
+                <Stack spacing={1}>
+                  {overview.audit_logs.map((log) => (
+                    <Typography key={log.id} variant="body2" color="text.secondary">
+                      • <strong>{log.action}</strong> ({log.resource_type}) — {new Date(log.created_at).toLocaleString()}
+                    </Typography>
+                  ))}
+                </Stack>
+              </CardContent>
+            </Card>
 
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-        <Button variant="contained" startIcon={<Download />} onClick={handleExport}>
-          Export My Personal Data (JSON)
-        </Button>
-        <Button variant="outlined" color="error" startIcon={<DeleteForever />} onClick={handleDeleteAccount}>
-          Delete Account & Erase Stored Data
-        </Button>
-      </Stack>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <Button variant="contained" startIcon={<Download />} onClick={handleExport}>
+                Export My Personal Data (JSON)
+              </Button>
+              <Button variant="outlined" color="error" startIcon={<DeleteForever />} onClick={handleDeleteAccount}>
+                Delete Account & Erase Stored Data
+              </Button>
+            </Stack>
+          </>
+        )
+      )}
     </Stack>
   );
 };

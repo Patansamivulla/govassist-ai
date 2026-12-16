@@ -11,12 +11,14 @@ export const DashboardPage: React.FC = () => {
   const { language, t } = useLanguage();
   const [recs, setRecs] = useState<RecommendationResponse | null>(null);
   const [savedCount, setSavedCount] = useState(0);
+  const [trackedCount, setTrackedCount] = useState(0);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   useEffect(() => {
     govApi.getRecommendations(language).then(setRecs);
     govApi.getSavedSchemes().then((s) => setSavedCount(s.length));
     govApi.listNotifications().then(setNotifications);
+    govApi.listApplications().then((r) => setTrackedCount(r.items.length)).catch(() => setTrackedCount(0));
   }, [language]);
 
   const unread = notifications.filter((n) => !n.is_read).length;
@@ -43,7 +45,7 @@ export const DashboardPage: React.FC = () => {
       <Alert severity="info">{t("advisoryNotice")}</Alert>
 
       <Grid container spacing={2.5}>
-        <Grid size={{ xs: 12, sm: 4 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
           <Card>
             <CardContent>
               <CheckCircle color="success" />
@@ -56,7 +58,7 @@ export const DashboardPage: React.FC = () => {
             </CardContent>
           </Card>
         </Grid>
-        <Grid size={{ xs: 12, sm: 4 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
           <Card>
             <CardContent>
               <Bookmark color="primary" />
@@ -69,7 +71,20 @@ export const DashboardPage: React.FC = () => {
             </CardContent>
           </Card>
         </Grid>
-        <Grid size={{ xs: 12, sm: 4 }}>
+        <Grid size={{ xs: 12, sm: 3 }}>
+          <Card>
+            <CardContent>
+              <Explore color="secondary" />
+              <Typography variant="h4" sx={{ mt: 1 }}>
+                {trackedCount}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {t("statTracked")}
+              </Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+        <Grid size={{ xs: 12, sm: 3 }}>
           <Card>
             <CardContent>
               <Notifications color="warning" />

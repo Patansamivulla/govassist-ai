@@ -6,6 +6,7 @@ import {
   CardContent,
   Checkbox,
   Chip,
+  CircularProgress,
   FormControlLabel,
   MenuItem,
   Stack,
@@ -18,24 +19,34 @@ import { ScannedDocument } from "../types";
 
 const DOC_TYPES = [
   "INCOME_CERTIFICATE",
-  "CASTE_CATEGORY_CERTIFICATE",
-  "RATION_BPL_CARD",
-  "STUDENT_BONAFIDE_ID",
-  "DISABILITY_UDID_CERTIFICATE",
-  "FARMER_LAND_RECORD",
+  "CASTE_CERTIFICATE",
+  "RATION_CARD",
+  "BONAFIDE_STUDENT",
+  "DISABILITY_CERTIFICATE",
+  "LAND_RECORD",
 ];
 
 export const DocumentsOcrPage: React.FC = () => {
   const [docType, setDocType] = useState("INCOME_CERTIFICATE");
-  const [fileName, setFileName] = useState("income_certificate_sample.txt");
+  const [fileName, setFileName] = useState("income_certificate.txt");
   const [rawText, setRawText] = useState("");
   const [consent, setConsent] = useState(false);
   const [docs, setDocs] = useState<ScannedDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [banner, setBanner] = useState("");
   const [error, setError] = useState("");
 
   const loadDocs = () => {
-    govApi.listScannedDocuments().then(setDocs);
+    setLoading(true);
+    govApi
+      .listScannedDocuments()
+      .then((res) => {
+        setDocs(res);
+        setError("");
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load scanned documents from backend API."))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -50,7 +61,7 @@ export const DocumentsOcrPage: React.FC = () => {
       const txt = await file.text();
       setRawText(txt);
     } else {
-      setRawText(`OCR file reference: ${file.name}. Paste recognized certificate text here to verify fields without uploading Aadhaar.`);
+      setRawText(`OCR file reference: ${file.name}. Paste recognized certificate text here to verify fields without storing Aadhaar.`);
     }
   };
 
@@ -59,9 +70,10 @@ export const DocumentsOcrPage: React.FC = () => {
     setError("");
     setBanner("");
     if (!consent) {
-      setError("Please confirm explicit consent before processing OCR text.");
+      setError("Explicit citizen consent is required before submitting OCR text.");
       return;
     }
+    setSubmitting(true);
     try {
       const scanned = await govApi.scanDocumentOcr({
         doc_type: docType,
@@ -69,20 +81,29 @@ export const DocumentsOcrPage: React.FC = () => {
         raw_ocr_text: rawText,
         consent_granted: consent,
       });
-      setBanner(
-        `Scanned safely (${scanned.pii_redacted_count} sensitive 12-digit ID / bank patterns auto-redacted).`
-      );
+      const count = scanned.pii_redacted_count ?? 0;
+      setBanner(`Scanned via backend API (${count} sensitive ID/bank patterns auto-redacted).`);
+      if (scanned.suggested_profile_updates && Object.keys(scanned.suggested_profile_updates).length > 0) {
+        const profile = await govApi.getProfile();
+        await govApi.saveProfile({ ...profile, ...scanned.suggested_profile_updates });
+        setBanner((prev) => `${prev} Suggested eligibility attributes applied to your profile.`);
+      }
       setRawText("");
       loadDocs();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to parse OCR document.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const applySuggestionsToProfile = async (updates: Record<string, unknown>) => {
-    const profile = await govApi.getProfile();
-    await govApi.saveProfile({ ...profile, ...updates });
-    setBanner("Suggested eligibility attributes applied to your citizen profile.");
+  const handleDelete = async (id: string) => {
+    try {
+      await govApi.deleteScannedDocument(id);
+      loadDocs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete document summary.");
+    }
   };
 
   return (
@@ -90,12 +111,12 @@ export const DocumentsOcrPage: React.FC = () => {
       <div>
         <Typography variant="h4">Consent-Based OCR Document Scanner</Typography>
         <Typography variant="body2" color="text.secondary">
-          Extract eligibility fields (income, category, BPL, student, farmer, UDID) locally or via secured backend.
+          Server-verified document attribute parser with automatic 12-digit ID and banking/IFSC redaction.
         </Typography>
       </div>
 
       <Alert severity="success" icon={<Shield />}>
-        Privacy Guardrail: 12-digit Aadhaar-like numbers and bank/IFSC strings are automatically scrubbed and never stored.
+        Privacy Guardrail: 12-digit Aadhaar-like numbers and bank/IFSC strings are automatically scrubbed before database storage.
       </Alert>
 
       {error && <Alert severity="error">{error}</Alert>}
@@ -130,53 +151,48 @@ export const DocumentsOcrPage: React.FC = () => {
               control={<Checkbox checked={consent} onChange={(e) => setConsent(e.target.checked)} />}
               label="I consent to automated extraction of eligibility attributes (no Aadhaar or bank details stored)."
             />
-            <Button type="submit" variant="contained" startIcon={<DocumentScanner />}>
-              Scan & Redact Sensitive Patterns
+            <Button type="submit" variant="contained" disabled={submitting} startIcon={<DocumentScanner />}>
+              {submitting ? "Scanning & Redacting..." : "Scan, Redact & Apply to Profile"}
             </Button>
           </Stack>
         </CardContent>
       </Card>
 
       <Stack spacing={1.5}>
-        <Typography variant="h6">Scanned Document Summaries</Typography>
-        {docs.length === 0 ? (
+        <Typography variant="h6">Stored Document Summaries</Typography>
+        {loading ? (
+          <CircularProgress />
+        ) : docs.length === 0 ? (
           <Alert severity="info">No document summaries stored yet.</Alert>
         ) : (
-          docs.map((doc) => (
-            <Card key={doc.id}>
-              <CardContent>
-                <Stack spacing={1}>
-                  <Stack direction="row" justifyContent="space-between" alignItems="center">
-                    <Typography variant="subtitle1">
-                      {doc.doc_type.replace(/_/g, " ")} — {doc.file_name}
+          docs.map((doc) => {
+            const fields = doc.extracted_fields || doc.extracted_summary || {};
+            const redactedCount =
+              doc.pii_redacted_count ?? (typeof fields.pii_redacted_count === "number" ? fields.pii_redacted_count : 0);
+            return (
+              <Card key={doc.id}>
+                <CardContent>
+                  <Stack spacing={1}>
+                    <Stack direction="row" justifyContent="space-between" alignItems="center">
+                      <Typography variant="subtitle1">
+                        {doc.doc_type.replace(/_/g, " ")} — {doc.file_name}
+                      </Typography>
+                      <Chip size="small" color="secondary" label={`${redactedCount} PII Redacted`} />
+                    </Stack>
+                    <Typography variant="body2" color="text.secondary">
+                      {doc.sanitized_preview || doc.redacted_preview || doc.redacted_summary}
                     </Typography>
-                    <Chip size="small" color="secondary" label={`${doc.pii_redacted_count} PII Redacted`} />
-                  </Stack>
-                  <Typography variant="body2" color="text.secondary">
-                    Redacted Preview: {doc.redacted_preview}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Suggested Profile Updates: {JSON.stringify(doc.suggested_profile_updates)}
-                  </Typography>
-                  <Stack direction="row" spacing={1}>
-                    {Object.keys(doc.suggested_profile_updates).length > 0 && (
-                      <Button size="small" variant="outlined" onClick={() => applySuggestionsToProfile(doc.suggested_profile_updates)}>
-                        Apply to My Profile
-                      </Button>
-                    )}
-                    <Button
-                      size="small"
-                      color="error"
-                      startIcon={<Delete />}
-                      onClick={() => govApi.deleteScannedDocument(doc.id).then(loadDocs)}
-                    >
+                    <Typography variant="caption" color="text.secondary">
+                      Extracted Attributes: {JSON.stringify(fields)}
+                    </Typography>
+                    <Button size="small" color="error" startIcon={<Delete />} onClick={() => handleDelete(doc.id)} sx={{ alignSelf: "flex-start" }}>
                       Delete Summary
                     </Button>
                   </Stack>
-                </Stack>
-              </CardContent>
-            </Card>
-          ))
+                </CardContent>
+              </Card>
+            );
+          })
         )}
       </Stack>
     </Stack>

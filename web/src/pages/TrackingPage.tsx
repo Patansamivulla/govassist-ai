@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Button, Card, CardContent, Chip, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Button, Card, CardContent, Chip, CircularProgress, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import { useLanguage } from "../context/LanguageContext";
 import { govApi } from "../services/api";
@@ -18,23 +18,46 @@ const STATUS_OPTIONS: JourneyStatus[] = [
 export const TrackingPage: React.FC = () => {
   const { t } = useLanguage();
   const [journeys, setJourneys] = useState<JourneySummary[]>([]);
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  const loadJourneys = () => govApi.listApplications().then(setJourneys);
+  const loadJourneys = () => {
+    setLoading(true);
+    govApi
+      .listApplications()
+      .then((res) => {
+        setJourneys(res.items);
+        setNotice(res.status_source_notice);
+        setError("");
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load application tracker."))
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
     loadJourneys();
   }, []);
 
   const handleStatusChange = async (schemeId: string, status: JourneyStatus) => {
-    await govApi.updateApplicationStatus(schemeId, status);
-    loadJourneys();
+    setError("");
+    try {
+      await govApi.updateApplicationStatus(schemeId, status);
+      loadJourneys();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update application status.");
+    }
   };
+
+  if (loading) return <CircularProgress />;
 
   return (
     <Stack spacing={2.5}>
       <Typography variant="h4">{t("trackerTitle")}</Typography>
+      {error && <Alert severity="error">{error}</Alert>}
       <Alert severity="info">
-        Honest Tracking Notice: Statuses marked <strong>USER SELF REPORTED</strong> track your personal checklist progress and do not claim live official government portal sync unless explicitly connected.
+        {notice ||
+          "Manual self-reported statuses (USER_SELF_REPORTED) are separated from official portal API feeds (OFFICIAL_API_SYNC)."}
       </Alert>
       {journeys.length === 0 ? (
         <Alert severity="warning">{t("noTrackedMsg")}</Alert>

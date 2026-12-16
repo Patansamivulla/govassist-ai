@@ -243,20 +243,23 @@ export interface JourneySummary {
 }
 
 export interface RagCitation {
-  scheme_id: string;
-  scheme_name: string;
-  jurisdiction_level: string;
-  official_source_url: string;
+  scheme_id?: string;
+  title?: string;
+  scheme_name?: string;
+  jurisdiction_level?: string;
+  url?: string;
+  official_source_url?: string;
+  application_url?: string | null;
   last_verified_date?: string | null;
-  excerpt: string;
+  excerpt?: string;
 }
 
 export interface RagResponse {
   answer: string;
   citations: RagCitation[];
   grounded_in_verified_data: boolean;
-  missing_information_fallback?: string | null;
-  matched_records: number;
+  missing_information_fallback?: boolean | string | null;
+  matched_records: unknown[] | number;
   mode: string;
   tts_speech_text?: string | null;
 }
@@ -264,10 +267,13 @@ export interface RagResponse {
 export interface BenefitEstimateItem {
   scheme_id: string;
   scheme_name: string;
+  jurisdiction_level?: string;
   eligibility_status: EligibilityStatus;
-  estimated_annual_inr: number;
-  estimated_onetime_inr: number;
-  benefit_basis: string;
+  match_score?: number;
+  estimated_annual_inr: number | null;
+  estimated_onetime_inr: number | null;
+  estimate_classification?: string;
+  benefit_basis?: string;
   benefits_summary: string;
   official_source_url: string;
   last_verified_date?: string | null;
@@ -282,10 +288,14 @@ export interface BenefitEstimateResponse {
   items: BenefitEstimateItem[];
   family_member_estimates: Array<{
     member_id: string;
-    member_label: string;
-    relationship: string;
+    full_name?: string;
+    member_label?: string;
+    relation?: string;
+    relationship?: string;
     likely_eligible_count: number;
-    estimated_annual_inr: number;
+    estimated_annual_direct_inr?: number;
+    estimated_onetime_or_milestone_inr?: number;
+    estimated_annual_inr?: number;
   }>;
 }
 
@@ -293,26 +303,35 @@ export interface ScannedDocument {
   id: string;
   doc_type: string;
   file_name: string;
-  extracted_summary: Record<string, unknown>;
-  suggested_profile_updates: Record<string, unknown>;
-  redacted_preview: string;
-  pii_redacted_count: number;
+  extracted_fields?: Record<string, unknown>;
+  extracted_summary?: Record<string, unknown>;
+  suggested_profile_updates?: Record<string, unknown>;
+  redacted_summary?: string;
+  sanitized_preview?: string;
+  redacted_preview?: string;
+  pii_redacted_count?: number;
+  verification_status?: string;
   consent_granted: boolean;
   created_at: string;
 }
 
 export interface FamilyMember {
   id: string;
-  member_label: string;
-  relationship: string;
+  full_name: string;
+  relation: "SELF" | "SPOUSE" | "CHILD" | "PARENT" | "DEPENDENT";
   age?: number | null;
   gender?: string | null;
   occupation?: string | null;
   education_level?: string | null;
-  annual_income?: number | null;
-  has_disability: boolean;
-  is_student: boolean;
-  consent_confirmed: boolean;
+  social_category?: string | null;
+  is_bpl?: boolean | null;
+  has_disability?: boolean | null;
+  is_student?: boolean | null;
+  is_farmer?: boolean | null;
+  is_artisan?: boolean | null;
+  is_pregnant_or_lactating?: boolean | null;
+  consent_granted: boolean;
+  consent_granted_at?: string;
 }
 
 export interface GrievanceTicket {
@@ -321,38 +340,65 @@ export interface GrievanceTicket {
   subject: string;
   description: string;
   scheme_id?: string | null;
+  official_portal_reference?: string | null;
   status: string;
+  admin_notes?: string | null;
   resolution_note?: string | null;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface OpportunityItem {
   id: string;
+  code?: string;
   title: string;
   opportunity_type: string;
-  provider: string;
+  jurisdiction_level?: string;
+  provider_name?: string;
+  provider?: string;
   state_ut_id?: string | null;
-  qualification_required: string;
-  benefits_or_stipend: string;
-  official_url: string;
+  min_education?: string | null;
+  qualification_required?: string;
+  stipend_or_grant?: string;
+  benefits_or_stipend?: string;
+  official_portal_url?: string;
+  official_source_url?: string;
+  official_url?: string;
   last_verified_date?: string | null;
 }
 
 export interface PrivacyOverview {
-  user_email: string;
-  role: string;
-  consents: Array<{ consent_key: string; granted: boolean; updated_at: string }>;
+  account: {
+    user_id?: string;
+    email: string;
+    full_name?: string;
+    role: string;
+    aadhaar_collected?: boolean;
+    bank_credentials_collected?: boolean;
+  };
+  consents: Array<{
+    id?: string;
+    consent_type: string;
+    granted: boolean;
+    purpose?: string;
+    granted_at?: string;
+    revoked_at?: string | null;
+  }>;
   sessions: Array<{
     id: string;
     device_label: string;
-    auth_method: string;
+    platform: string;
     is_revoked: boolean;
-    last_active_at: string;
+    is_current?: boolean;
+    last_seen_at: string;
+    created_at?: string;
   }>;
-  recent_audit_logs: Array<{
+  audit_logs: Array<{
     id: string;
-    event_type: string;
-    detail?: string | null;
+    action: string;
+    resource_type: string;
+    resource_id?: string | null;
+    details?: Record<string, unknown>;
     created_at: string;
   }>;
 }

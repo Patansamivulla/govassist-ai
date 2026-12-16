@@ -39,15 +39,20 @@ export const AssistantPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState("");
+  const [error, setError] = useState("");
   const [response, setResponse] = useState<RagResponse | null>(null);
 
   const askQuestion = async (qOverride?: string, voiceMode = false) => {
     const query = (qOverride ?? question).trim();
     if (!query) return;
     setLoading(true);
+    setError("");
     try {
       const res = await govApi.ragChat(query, language, undefined, voiceMode);
       setResponse(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reach RAG Assistant API.");
+      setResponse(null);
     } finally {
       setLoading(false);
     }
@@ -101,13 +106,19 @@ export const AssistantPage: React.FC = () => {
     "How do I apply for PM Vishwakarma artisan support?",
   ];
 
+  const matchedCount = response
+    ? Array.isArray(response.matched_records)
+      ? response.matched_records.length
+      : response.matched_records || response.citations.length
+    : 0;
+
   return (
     <Stack spacing={3}>
       <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ sm: "center" }} gap={2}>
         <div>
           <Typography variant="h4">AI Welfare & Voice Assistant (RAG)</Typography>
           <Typography variant="body2" color="text.secondary">
-            Grounded strictly in verified State/UT and Central Government records with official source citations.
+            Connected live to verified PostgreSQL records with official source citations.
           </Typography>
         </div>
         <Chip icon={<SmartToy />} label="Zero Fabrication Policy" color="primary" variant="outlined" />
@@ -116,6 +127,8 @@ export const AssistantPage: React.FC = () => {
       <Alert severity="info">
         {t("advisoryNotice")} Unverified queries explicitly return <strong>Official confirmation required.</strong>
       </Alert>
+
+      {error && <Alert severity="error">{error}</Alert>}
 
       <Card>
         <CardContent>
@@ -178,26 +191,30 @@ export const AssistantPage: React.FC = () => {
                 <Chip
                   size="small"
                   color={response.grounded_in_verified_data ? "success" : "warning"}
-                  label={response.grounded_in_verified_data ? `${response.matched_records} Verified Sources` : "Fallback"}
+                  label={response.grounded_in_verified_data ? `${matchedCount} Verified Sources` : "Fallback Required"}
                 />
               </Stack>
               <Typography variant="body1" sx={{ whiteSpace: "pre-line" }}>
                 {response.answer}
               </Typography>
               {response.missing_information_fallback && (
-                <Alert severity="warning">{response.missing_information_fallback}</Alert>
+                <Alert severity="warning">
+                  {typeof response.missing_information_fallback === "string"
+                    ? response.missing_information_fallback
+                    : "Please confirm missing details with the concerned government department."}
+                </Alert>
               )}
               {response.citations.length > 0 && (
                 <Stack spacing={1}>
                   <Typography variant="subtitle2">Verified Source Citations</Typography>
-                  {response.citations.map((c) => (
-                    <Box key={c.scheme_id} sx={{ p: 1.5, borderRadius: 2, bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+                  {response.citations.map((c, idx) => (
+                    <Box key={c.scheme_id || `${idx}`} sx={{ p: 1.5, borderRadius: 2, bgcolor: "#F8FAFC", border: "1px solid #E2E8F0" }}>
                       <Typography variant="subtitle2">
-                        {c.scheme_name} ({c.jurisdiction_level})
+                        {c.scheme_name || c.title} {c.jurisdiction_level ? `(${c.jurisdiction_level})` : ""}
                       </Typography>
                       <Typography variant="caption" color="text.secondary" display="block">
                         Last Verified: {c.last_verified_date || "Official confirmation required."} ·{" "}
-                        <Link href={c.official_source_url} target="_blank" rel="noopener noreferrer">
+                        <Link href={c.official_source_url || c.url || "#"} target="_blank" rel="noopener noreferrer">
                           Official Portal
                         </Link>
                       </Typography>

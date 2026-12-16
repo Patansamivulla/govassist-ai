@@ -40,13 +40,9 @@ import {
 } from "./firebase";
 import { firestoreSync } from "./firestoreSync";
 import {
-  answerWelfareRagLocally,
   enqueueOfflineMutation,
-  estimateBenefitsLocally,
   flushOfflineQueueWithBackend,
   listPendingOfflineMutations,
-  parseOcrDocumentLocally,
-  VERIFIED_OPPORTUNITIES_FALLBACK,
 } from "./offlineSync";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1";
@@ -99,17 +95,33 @@ function writeLS<T>(key: string, value: T): void {
   }
 }
 
+export class ApiHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = localStorage.getItem(STORAGE_PREFIX + "token");
+  const token = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_PREFIX + "token") : null;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init?.headers as Record<string, string>),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
   const resp = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  govApi.isBackendReachable = true;
   if (!resp.ok) {
-    const errText = await resp.text();
-    throw new Error(errText || `HTTP ${resp.status}`);
+    const raw = await resp.text();
+    let msg = raw || `HTTP ${resp.status}`;
+    try {
+      const parsed = JSON.parse(raw) as { detail?: unknown };
+      if (parsed?.detail) msg = typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail);
+    } catch {
+      // keep raw text
+    }
+    throw new ApiHttpError(resp.status, msg);
   }
   return (await resp.json()) as T;
 }
@@ -531,33 +543,17 @@ export const govApi = {
   },
 
   async getAdminAnalytics() {
-    try {
-      return await apiFetch<{
-        total_users: number;
-        total_schemes: number;
-        verified_schemes: number;
-        pending_schemes: number;
-        outdated_schemes: number;
-        total_recommendations: number;
-        total_journeys: number;
-        verified_offices: number;
-        open_feedback_reports: number;
-      }>("/admin/analytics");
-    } catch {
-      const localExtra = readLS<SchemeDetail[]>("custom_schemes", []);
-      const all = [...VERIFIED_SCHEMES, ...localExtra];
-      return {
-        total_users: 2,
-        total_schemes: all.length,
-        verified_schemes: all.filter((s) => s.verification_status === "VERIFIED").length,
-        pending_schemes: all.filter((s) => s.verification_status === "PENDING_VERIFICATION").length,
-        outdated_schemes: all.filter((s) => s.verification_status === "OUTDATED").length,
-        total_recommendations: 12,
-        total_journeys: readLS<JourneySummary[]>("journeys", []).length,
-        verified_offices: VERIFIED_OFFICES.length,
-        open_feedback_reports: readLS<unknown[]>("feedback", []).length,
-      };
-    }
+    return await apiFetch<{
+      total_users: number;
+      total_schemes: number;
+      verified_schemes: number;
+      pending_schemes: number;
+      outdated_schemes: number;
+      total_recommendations: number;
+      total_journeys: number;
+      verified_offices: number;
+      open_feedback_reports: number;
+    }>("/admin/analytics");
   },
 
   async getAdminSchemes(): Promise<SchemeDetail[]> {
@@ -675,72 +671,36 @@ export const govApi = {
   },
 
   async getAdminUsers() {
-    try {
-      return await apiFetch<Array<{ id: string; email: string; full_name: string; role: string; is_active: boolean }>>("/admin/users");
-    } catch {
-      const cloudUsers = await firestoreSync.listUsers();
-      if (cloudUsers && cloudUsers.length > 0) return cloudUsers;
-      const registry = readLS<Record<string, UserAccount>>("users_registry", {});
-      return Object.values(registry).map((u) => ({
-        id: u.user_id,
-        email: u.email,
-        full_name: u.full_name,
-        role: u.role,
-        is_active: true,
-      }));
-    }
+    return await apiFetch<Array<{ id: string; email: string; full_name: string; role: string; is_active: boolean }>>("/admin/users");
   },
 
   async getAdminAuditLogs() {
-    try {
-      return await apiFetch<Array<{ id: string; actor_email: string; action: string; entity_type: string; entity_id: string; created_at: string }>>("/admin/audit-logs");
-    } catch {
-      const cloudLogs = await firestoreSync.listAuditLogs();
-      if (cloudLogs && cloudLogs.length > 0) return cloudLogs;
-      return [
-        {
-          id: "log-1",
-          actor_email: ADMIN_EMAIL,
-          action: "INITIAL_VERIFIED_SEED",
-          entity_type: "Scheme",
-          entity_id: "seed-batch",
-          created_at: new Date().toISOString(),
-        },
-      ];
-    }
+    return await apiFetch<Array<{ id: string; actor_email: string; action: string; entity_type: string; entity_id: string; created_at: string }>>("/admin/audit-logs");
   },
 
-  // ---------------- GovAssist AI 2.0 Modules ----------------
+  // ---------------- GovAssist AI 2.0 Live Backend APIs ----------------
 
   async ragChat(question: string, lang: SupportedLanguage, schemeId?: string, voiceMode = false): Promise<RagResponse> {
-    try {
-      return await apiFetch<RagResponse>("/ai/rag-chat", {
-        method: "POST",
-        body: JSON.stringify({ question, lang, scheme_id: schemeId, voice_mode: voiceMode }),
-      });
-    } catch {
-      const profile = await this.getProfile();
-      const custom = readLS<SchemeDetail[]>("custom_schemes", []);
-      return answerWelfareRagLocally(question, profile, [...VERIFIED_SCHEMES, ...custom], schemeId);
-    }
+    return await apiFetch<RagResponse>("/ai/rag-chat", {
+      method: "POST",
+      body: JSON.stringify({ question, lang, scheme_id: schemeId, voice_mode: voiceMode }),
+    });
   },
 
   async getBenefitsEstimate(): Promise<BenefitEstimateResponse> {
-    try {
-      return await apiFetch<BenefitEstimateResponse>("/benefits/estimate");
-    } catch {
-      const profile = await this.getProfile();
-      const family = await this.listFamilyMembers();
-      const custom = readLS<SchemeDetail[]>("custom_schemes", []);
-      return estimateBenefitsLocally(profile, [...VERIFIED_SCHEMES, ...custom], family);
-    }
+    return await apiFetch<BenefitEstimateResponse>("/benefits/estimate");
   },
 
-  async listApplications(): Promise<JourneySummary[]> {
+  async listApplications(): Promise<{ status_source_notice: string; items: JourneySummary[] }> {
     try {
-      return await apiFetch<JourneySummary[]>("/applications");
-    } catch {
-      return readLS<JourneySummary[]>("journeys", []);
+      return await apiFetch<{ status_source_notice: string; items: JourneySummary[] }>("/applications");
+    } catch (err) {
+      if (err instanceof ApiHttpError) throw err;
+      govApi.isBackendReachable = false;
+      return {
+        status_source_notice: "Offline cache mode: changes will sync when backend reconnects.",
+        items: readLS<JourneySummary[]>("journeys", []),
+      };
     }
   },
 
@@ -755,24 +715,26 @@ export const govApi = {
         method: "PUT",
         body: JSON.stringify({ status, notes, official_reference_id: officialReferenceId }),
       });
-      const existing = readLS<JourneySummary[]>("journeys", []).filter((j) => j.scheme_id !== schemeId);
+      const existing = readLS<JourneySummary[]>("journeys", []).filter((j) => j.scheme_id !== updated.scheme_id);
       writeLS("journeys", [updated, ...existing]);
       return updated;
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiHttpError) throw err;
+      govApi.isBackendReachable = false;
       const scheme = VERIFIED_SCHEMES.find((s) => s.id === schemeId);
-      const localItem: JourneySummary = {
-        id: `app-${schemeId}`,
+      const queuedItem: JourneySummary = {
+        id: `offline-${schemeId}`,
         scheme_id: schemeId,
         scheme_name: scheme?.scheme_name || schemeId,
         status,
-        status_source: "USER_SELF_REPORTED",
+        status_source: "OFFLINE_QUEUED",
         notes: notes || null,
         updated_at: new Date().toISOString(),
       };
       const existing = readLS<JourneySummary[]>("journeys", []).filter((j) => j.scheme_id !== schemeId);
-      writeLS("journeys", [localItem, ...existing]);
+      writeLS("journeys", [queuedItem, ...existing]);
       enqueueOfflineMutation("JOURNEY_UPDATE", { scheme_id: schemeId, status, notes });
-      return localItem;
+      return queuedItem;
     }
   },
 
@@ -782,80 +744,63 @@ export const govApi = {
     raw_ocr_text: string;
     consent_granted: boolean;
   }): Promise<ScannedDocument> {
-    try {
-      return await apiFetch<ScannedDocument>("/documents/ocr-scan", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!payload.consent_granted) throw err;
-      const parsed = parseOcrDocumentLocally(
-        payload.doc_type,
-        payload.file_name,
-        payload.raw_ocr_text,
-        payload.consent_granted
-      );
-      const docs = readLS<ScannedDocument[]>("ocr_docs", []);
-      writeLS("ocr_docs", [parsed, ...docs]);
-      return parsed;
-    }
+    return await apiFetch<ScannedDocument>("/documents/ocr-scan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async listScannedDocuments(): Promise<ScannedDocument[]> {
-    try {
-      return await apiFetch<ScannedDocument[]>("/documents");
-    } catch {
-      return readLS<ScannedDocument[]>("ocr_docs", []);
-    }
+    return await apiFetch<ScannedDocument[]>("/documents");
   },
 
   async deleteScannedDocument(docId: string): Promise<void> {
-    try {
-      await apiFetch(`/documents/${docId}`, { method: "DELETE" });
-    } catch {
-      const docs = readLS<ScannedDocument[]>("ocr_docs", []).filter((d) => d.id !== docId);
-      writeLS("ocr_docs", docs);
-    }
+    await apiFetch(`/documents/${docId}`, { method: "DELETE" });
   },
 
   async listFamilyMembers(): Promise<FamilyMember[]> {
-    try {
-      return await apiFetch<FamilyMember[]>("/family");
-    } catch {
-      return readLS<FamilyMember[]>("family_members", []);
-    }
+    return await apiFetch<FamilyMember[]>("/family");
   },
 
-  async addFamilyMember(payload: Omit<FamilyMember, "id">): Promise<FamilyMember> {
-    try {
-      return await apiFetch<FamilyMember>("/family", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!payload.consent_confirmed) throw err;
-      const item: FamilyMember = { id: `fam-${Date.now()}`, ...payload };
-      const list = readLS<FamilyMember[]>("family_members", []);
-      writeLS("family_members", [...list, item]);
-      return item;
-    }
+  async addFamilyMember(payload: {
+    full_name: string;
+    relation: FamilyMember["relation"];
+    age?: number | null;
+    gender?: string | null;
+    occupation?: string | null;
+    education_level?: string | null;
+    has_disability?: boolean | null;
+    is_student?: boolean | null;
+    consent_granted: boolean;
+  }): Promise<FamilyMember> {
+    return await apiFetch<FamilyMember>("/family", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async deleteFamilyMember(memberId: string): Promise<void> {
-    try {
-      await apiFetch(`/family/${memberId}`, { method: "DELETE" });
-    } catch {
-      const list = readLS<FamilyMember[]>("family_members", []).filter((m) => m.id !== memberId);
-      writeLS("family_members", list);
-    }
+    await apiFetch(`/family/${memberId}`, { method: "DELETE" });
+  },
+
+  async getFamilyMemberRecommendations(memberId: string): Promise<{
+    member: FamilyMember;
+    recommendations: Array<{
+      scheme_id: string;
+      scheme_name: string;
+      jurisdiction_level: string;
+      eligibility_status: string;
+      match_score: number;
+      explanation_reasons: string[];
+      missing_fields: string[];
+      failed_criteria: string[];
+    }>;
+  }> {
+    return await apiFetch(`/family/${memberId}/recommendations`);
   },
 
   async listGrievances(): Promise<GrievanceTicket[]> {
-    try {
-      return await apiFetch<GrievanceTicket[]>("/grievances");
-    } catch {
-      return readLS<GrievanceTicket[]>("grievances", []);
-    }
+    return await apiFetch<GrievanceTicket[]>("/grievances");
   },
 
   async submitGrievance(payload: {
@@ -864,49 +809,21 @@ export const govApi = {
     description: string;
     scheme_id?: string | null;
   }): Promise<GrievanceTicket> {
-    try {
-      return await apiFetch<GrievanceTicket>("/grievances", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      const ticket: GrievanceTicket = {
-        id: `grv-${Date.now()}`,
-        category: payload.category,
-        subject: payload.subject,
-        description: payload.description,
-        scheme_id: payload.scheme_id || null,
-        status: "OPEN",
-        resolution_note: null,
-        created_at: new Date().toISOString(),
-      };
-      const list = readLS<GrievanceTicket[]>("grievances", []);
-      writeLS("grievances", [ticket, ...list]);
-      enqueueOfflineMutation("GRIEVANCE_SUBMIT", payload);
-      return ticket;
-    }
+    return await apiFetch<GrievanceTicket>("/grievances", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async listAdminGrievances(): Promise<GrievanceTicket[]> {
-    try {
-      return await apiFetch<GrievanceTicket[]>("/grievances/admin/all");
-    } catch {
-      return readLS<GrievanceTicket[]>("grievances", []);
-    }
+    return await apiFetch<GrievanceTicket[]>("/grievances/admin/all");
   },
 
-  async updateAdminGrievance(ticketId: string, status: string, resolutionNote?: string): Promise<void> {
-    try {
-      await apiFetch(`/grievances/admin/${ticketId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status, resolution_note: resolutionNote }),
-      });
-    } catch {
-      const list = readLS<GrievanceTicket[]>("grievances", []).map((g) =>
-        g.id === ticketId ? { ...g, status, resolution_note: resolutionNote || g.resolution_note } : g
-      );
-      writeLS("grievances", list);
-    }
+  async updateAdminGrievance(ticketId: string, status: string, adminNotes?: string): Promise<GrievanceTicket> {
+    return await apiFetch<GrievanceTicket>(`/grievances/admin/${ticketId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, admin_notes: adminNotes }),
+    });
   },
 
   async listOpportunities(params?: {
@@ -918,112 +835,46 @@ export const govApi = {
     if (params?.opportunity_type) qs.set("opportunity_type", params.opportunity_type);
     if (params?.state_ut_id) qs.set("state_ut_id", params.state_ut_id);
     if (params?.q) qs.set("q", params.q);
-    try {
-      return await apiFetch<{ total: number; items: OpportunityItem[] }>(`/opportunities?${qs.toString()}`);
-    } catch {
-      const filtered = VERIFIED_OPPORTUNITIES_FALLBACK.filter((item) => {
-        if (params?.opportunity_type && item.opportunity_type !== params.opportunity_type) return false;
-        if (params?.state_ut_id && item.state_ut_id && item.state_ut_id !== params.state_ut_id) return false;
-        if (params?.q) {
-          const term = params.q.toLowerCase();
-          return (
-            item.title.toLowerCase().includes(term) ||
-            item.provider.toLowerCase().includes(term) ||
-            item.benefits_or_stipend.toLowerCase().includes(term)
-          );
-        }
-        return true;
-      });
-      return { total: filtered.length, items: filtered };
-    }
+    return await apiFetch<{ total: number; items: OpportunityItem[] }>(`/opportunities?${qs.toString()}`);
   },
 
   async getPrivacyOverview(): Promise<PrivacyOverview> {
-    try {
-      return await apiFetch<PrivacyOverview>("/privacy/overview");
-    } catch {
-      const user = this.getStoredUser();
-      const savedConsents = readLS<Array<{ consent_key: string; granted: boolean; updated_at: string }>>(
-        "privacy_consents",
-        [
-          { consent_key: "ELIGIBILITY_PROCESSING", granted: true, updated_at: new Date().toISOString() },
-          { consent_key: "FIRESTORE_SYNC", granted: true, updated_at: new Date().toISOString() },
-          { consent_key: "OCR_DOCUMENT_PARSING", granted: false, updated_at: new Date().toISOString() },
-        ]
-      );
-      return {
-        user_email: user?.email || "citizen@local",
-        role: user?.role || "CITIZEN",
-        consents: savedConsents,
-        sessions: [
-          {
-            id: "local-browser-session",
-            device_label: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 60) : "Web Browser",
-            auth_method: isFirebaseConfigured() ? "FIREBASE_ID_TOKEN" : "LOCAL_SESSION",
-            is_revoked: false,
-            last_active_at: new Date().toISOString(),
-          },
-        ],
-        recent_audit_logs: readLS("privacy_audit_logs", [
-          {
-            id: "aud-1",
-            event_type: "SESSION_ACTIVE",
-            detail: "Local privacy-first session verified (no Aadhaar/bank credentials stored).",
-            created_at: new Date().toISOString(),
-          },
-        ]),
-      };
-    }
+    return await apiFetch<PrivacyOverview>("/privacy/overview");
   },
 
-  async updatePrivacyConsents(consents: Record<string, boolean>): Promise<void> {
-    const entries = Object.entries(consents).map(([consent_key, granted]) => ({
-      consent_key,
-      granted,
-      updated_at: new Date().toISOString(),
-    }));
-    writeLS("privacy_consents", entries);
-    try {
-      await apiFetch("/privacy/consents", { method: "PUT", body: JSON.stringify({ consents }) });
-    } catch {
-      // locally persisted
-    }
+  async updatePrivacyConsents(consentType: string, granted: boolean): Promise<void> {
+    await apiFetch("/privacy/consents", {
+      method: "PUT",
+      body: JSON.stringify({ consent_type: consentType, granted }),
+    });
   },
 
   async revokeSession(sessionId: string): Promise<void> {
-    try {
-      await apiFetch(`/privacy/sessions/${sessionId}/revoke`, { method: "POST" });
-    } catch {
-      // handled locally if needed
-    }
+    await apiFetch(`/privacy/sessions/${sessionId}/revoke`, { method: "POST" });
   },
 
   async exportPrivacyData(): Promise<Record<string, unknown>> {
-    try {
-      return await apiFetch<Record<string, unknown>>("/privacy/export");
-    } catch {
-      return {
-        exported_at: new Date().toISOString(),
-        user: this.getStoredUser(),
-        profile: await this.getProfile(),
-        family_members: await this.listFamilyMembers(),
-        scanned_documents: await this.listScannedDocuments(),
-        applications: await this.listApplications(),
-        grievances: await this.listGrievances(),
-      };
-    }
+    return await apiFetch<Record<string, unknown>>("/privacy/export");
   },
 
   async deleteMyAccount(): Promise<void> {
-    try {
-      await apiFetch("/privacy/delete-account", { method: "DELETE" });
-    } catch {
-      // continue local purge
-    }
+    await apiFetch("/privacy/delete-account", { method: "DELETE" });
     Object.keys(localStorage)
       .filter((k) => k.startsWith(STORAGE_PREFIX))
       .forEach((k) => localStorage.removeItem(k));
     await firebaseSignOut().catch(() => undefined);
+  },
+
+  async getNotificationReminders(): Promise<{
+    reminders: Array<{
+      scheme_id: string;
+      scheme_name: string;
+      application_deadline: string;
+      official_source_url: string;
+    }>;
+    advisory: string;
+  }> {
+    return await apiFetch("/notifications/reminders");
   },
 
   getPendingOfflineCount(): number {
@@ -1035,24 +886,45 @@ export const govApi = {
     return flushOfflineQueueWithBackend(API_BASE, token);
   },
 
-  async verifyAdminFreshness(schemeId: string): Promise<{ status: string; scheme_id: string }> {
-    try {
-      return await apiFetch(`/admin/schemes/${schemeId}/verify-freshness`, { method: "POST" });
-    } catch {
-      return { status: "VERIFIED_LOCALLY", scheme_id: schemeId };
-    }
+  async verifyAdminFreshness(schemeId: string): Promise<{
+    scheme_id: string;
+    last_verified_date: string;
+    freshness_status: string;
+  }> {
+    return await apiFetch(`/admin/schemes/${schemeId}/verify-freshness`, { method: "POST" });
   },
 
-  async getAdminDetailedAnalytics(): Promise<Record<string, unknown>> {
-    try {
-      return await apiFetch<Record<string, unknown>>("/admin/analytics/detailed");
-    } catch {
-      const grv = await this.listGrievances();
-      return {
-        open_grievances: grv.filter((g) => g.status === "OPEN").length,
-        total_grievances: grv.length,
-        pending_offline_queue: this.getPendingOfflineCount(),
-      };
+  async uploadAdminDataset(file: File): Promise<{ staged_rows: number; duplicate_rows: number; id: string }> {
+    const token = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_PREFIX + "token") : null;
+    const form = new FormData();
+    form.append("file", file);
+    form.append("source_format", file.name.toLowerCase().endsWith(".json") ? "JSON" : "CSV");
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await fetch(`${API_BASE}/admin/import`, { method: "POST", headers, body: form });
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new ApiHttpError(resp.status, txt || `Import failed (${resp.status})`);
     }
+    return (await resp.json()) as { staged_rows: number; duplicate_rows: number; id: string };
+  },
+
+  async getAdminDetailedAnalytics(): Promise<{
+    total_users: number;
+    total_schemes: number;
+    verified_schemes: number;
+    family_profiles_count: number;
+    scanned_docs_count: number;
+    open_grievances: number;
+    freshness_checks_count: number;
+    recent_freshness_logs: Array<{
+      id: string;
+      scheme_id: string;
+      checked_by_email: string;
+      freshness_status: string;
+      checked_at: string;
+    }>;
+  }> {
+    return await apiFetch("/admin/analytics/detailed");
   },
 };

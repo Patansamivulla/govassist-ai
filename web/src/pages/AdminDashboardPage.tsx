@@ -31,7 +31,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [users, setUsers] = useState<Array<{ id: string; email: string; full_name: string; role: string; is_active: boolean }>>([]);
   const [auditLogs, setAuditLogs] = useState<Array<{ id: string; actor_email: string; action: string; entity_type: string; created_at: string }>>([]);
   const [grievances, setGrievances] = useState<GrievanceTicket[]>([]);
-  const [detailedAnalytics, setDetailedAnalytics] = useState<Record<string, unknown>>({});
+  const [detailedAnalytics, setDetailedAnalytics] = useState<Awaited<ReturnType<typeof govApi.getAdminDetailedAnalytics>> | null>(null);
+  const [errorBanner, setErrorBanner] = useState("");
 
   const [newName, setNewName] = useState("");
   const [newStateId, setNewStateId] = useState("");
@@ -44,20 +45,29 @@ export const AdminDashboardPage: React.FC = () => {
   const [statusBanner, setStatusBanner] = useState("");
 
   const loadAll = async () => {
-    const [an, sc, us, lg, gr, det] = await Promise.all([
-      govApi.getAdminAnalytics(),
-      govApi.getAdminSchemes(),
-      govApi.getAdminUsers(),
-      govApi.getAdminAuditLogs(),
-      govApi.listAdminGrievances(),
-      govApi.getAdminDetailedAnalytics(),
-    ]);
-    setAnalytics(an);
-    setSchemes(sc);
-    setUsers(us);
-    setAuditLogs(lg);
-    setGrievances(gr);
-    setDetailedAnalytics(det);
+    setErrorBanner("");
+    try {
+      const [an, sc, us, lg, gr, det] = await Promise.all([
+        govApi.getAdminAnalytics(),
+        govApi.getAdminSchemes(),
+        govApi.getAdminUsers(),
+        govApi.getAdminAuditLogs(),
+        govApi.listAdminGrievances(),
+        govApi.getAdminDetailedAnalytics(),
+      ]);
+      setAnalytics(an);
+      setSchemes(sc);
+      setUsers(us);
+      setAuditLogs(lg);
+      setGrievances(gr);
+      setDetailedAnalytics(det);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : "Administrator backend API rejected request or is unreachable. Verify ADMIN session and FastAPI server."
+      );
+    }
   };
 
   useEffect(() => {
@@ -119,9 +129,14 @@ export const AdminDashboardPage: React.FC = () => {
   const handleBulkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    setImportMsg(`Parsed "${file.name}" (${lines.length} lines). Staged to verification queue via /api/v1/admin/import.`);
+    setErrorBanner("");
+    try {
+      const batch = await govApi.uploadAdminDataset(file);
+      setImportMsg(`Imported "${file.name}": ${batch.staged_rows} staged rows (${batch.duplicate_rows} duplicates skipped).`);
+      loadAll();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "CSV/JSON dataset import failed.");
+    }
   };
 
   const coverageRows = ALL_36_STATES_UTS.map((st) => ({
@@ -143,6 +158,11 @@ export const AdminDashboardPage: React.FC = () => {
         </Button>
       </Stack>
 
+      {errorBanner && (
+        <Alert severity="error" onClose={() => setErrorBanner("")}>
+          {errorBanner}
+        </Alert>
+      )}
       {statusBanner && (
         <Alert severity="success" onClose={() => setStatusBanner("")}>
           {statusBanner}
@@ -268,10 +288,13 @@ export const AdminDashboardPage: React.FC = () => {
                             size="small"
                             variant="outlined"
                             onClick={() =>
-                              govApi.verifyAdminFreshness(s.id).then((r) => {
-                                setStatusBanner(`Freshness check completed: ${r.status}`);
-                                loadAll();
-                              })
+                              govApi
+                                .verifyAdminFreshness(s.id)
+                                .then((r) => {
+                                  setStatusBanner(`Freshness check: ${r.freshness_status} (${r.last_verified_date})`);
+                                  loadAll();
+                                })
+                                .catch((err) => setErrorBanner(err instanceof Error ? err.message : "Freshness check failed."))
                             }
                           >
                             Freshness
@@ -396,14 +419,69 @@ export const AdminDashboardPage: React.FC = () => {
 
       {tab === 4 && (
         <Stack spacing={3}>
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 6, md: 3 }}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h4">{detailedAnalytics?.family_profiles_count ?? 0}</Typography>
+                  <Typography variant="body2" color="text.secondary">Family Welfare Profiles</Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+            <Grid size={{ xs: 6, md: 3 }}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h4">{detailedAnalytics?.scanned_docs_count ?? 0}</Typography>
+                  <Typography variant="body2" color="text.secondary">Consent OCR Scans</Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+            <Grid size={{ xs: 6, md: 3 }}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h4">{detailedAnalytics?.open_grievances ?? 0}</Typography>
+                  <Typography variant="body2" color="text.secondary">Open Grievances</Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+            <Grid size={{ xs: 6, md: 3 }}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h4">{detailedAnalytics?.freshness_checks_count ?? 0}</Typography>
+                  <Typography variant="body2" color="text.secondary">Freshness Audits</Typography>
+                </CardContent>
+              </Card>
+            </Grid>
+          </Grid>
+
           <Card>
             <CardContent>
-              <Typography variant="h6" gutterBottom>GovAssist 2.0 Operational Telemetry</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {JSON.stringify(detailedAnalytics)}
-              </Typography>
+              <Typography variant="h6" gutterBottom>Recent Source Freshness Logs</Typography>
+              {(detailedAnalytics?.recent_freshness_logs || []).length === 0 ? (
+                <Alert severity="info">No freshness checks logged yet. Click Freshness on any scheme row to audit its official URL.</Alert>
+              ) : (
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Checked At</TableCell>
+                      <TableCell>Auditor</TableCell>
+                      <TableCell>Status</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {(detailedAnalytics?.recent_freshness_logs || []).map((log) => (
+                      <TableRow key={log.id}>
+                        <TableCell>{new Date(log.checked_at).toLocaleString()}</TableCell>
+                        <TableCell>{log.checked_by_email}</TableCell>
+                        <TableCell><Chip size="small" label={log.freshness_status} color="success" /></TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
             </CardContent>
           </Card>
+
           <Card>
             <CardContent>
               <Typography variant="h6" gutterBottom>Citizen Grievance Queue ({grievances.length})</Typography>
@@ -418,13 +496,23 @@ export const AdminDashboardPage: React.FC = () => {
                           <div>
                             <Typography variant="subtitle1">{g.subject}</Typography>
                             <Typography variant="body2" color="text.secondary">{g.description}</Typography>
+                            {(g.admin_notes || g.resolution_note) && (
+                              <Typography variant="caption" color="primary">
+                                Admin Note: {g.admin_notes || g.resolution_note}
+                              </Typography>
+                            )}
                           </div>
                           <Stack direction="row" spacing={1}>
                             <Chip size="small" label={g.status} color={g.status === "RESOLVED" ? "success" : "warning"} />
                             <Button
                               size="small"
                               variant="outlined"
-                              onClick={() => govApi.updateAdminGrievance(g.id, "RESOLVED", "Reviewed & verified by administrator.").then(loadAll)}
+                              onClick={() =>
+                                govApi
+                                  .updateAdminGrievance(g.id, "RESOLVED", "Reviewed & verified by administrator.")
+                                  .then(loadAll)
+                                  .catch((err) => setErrorBanner(err instanceof Error ? err.message : "Failed to resolve grievance."))
+                              }
                             >
                               Mark Resolved
                             </Button>

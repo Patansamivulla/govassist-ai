@@ -235,9 +235,8 @@ export function estimateBenefitsLocally(
       gender: safeGender,
       occupation: fm.occupation ?? profile.occupation,
       education_level: fm.education_level ?? profile.education_level,
-      annual_income: fm.annual_income ?? profile.annual_income,
-      has_disability: fm.has_disability,
-      is_student: fm.is_student,
+      has_disability: fm.has_disability ?? profile.has_disability,
+      is_student: fm.is_student ?? profile.is_student,
     };
     const fmRec = evaluateRecommendationsLocally(allSchemes, fmProfile, "en");
     let fmAnnual = 0;
@@ -248,9 +247,10 @@ export function estimateBenefitsLocally(
     }
     return {
       member_id: fm.id,
-      member_label: fm.member_label,
-      relationship: fm.relationship,
+      full_name: fm.full_name,
+      relation: fm.relation,
       likely_eligible_count: fmRec.likely_eligible_count,
+      estimated_annual_direct_inr: fmAnnual,
       estimated_annual_inr: fmAnnual,
     };
   });
